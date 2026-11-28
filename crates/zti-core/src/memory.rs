@@ -46,6 +46,8 @@ pub enum FlashEvent {
     ProgramFailed { addr: u32, old: u8, value: u8 },
     EraseSector { start: u32, len: u32 },
     EraseChip,
+    /// A program or erase command aimed at the protected boot sector was ignored.
+    Protected { addr: u32 },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -259,6 +261,49 @@ impl Memory {
         }
     }
 
+    /// Flash traps used by some TI-84+SE ROM images whose boot page (7Fh) has been patched
+    /// for an emulator: the byte-program and sector-erase routines have their AMD command
+    /// sequences replaced by undefined `ED` opcodes (a NOP on a real Z80, so such images
+    /// cannot archive on real hardware). Genuine ROMs never execute these.
+    ///
+    /// - `ED EF`: the next flash write programs a byte (it is followed by `ldi`).
+    /// - `ED EE`: erase the sector containing the flash address in HL.
+    ///
+    /// Both still require flash to be write-enabled (port 14h).
+    pub fn emulator_trap(&mut self, op: u8, hl: u16) {
+        if !self.flash_unlocked {
+            return;
+        }
+        match op {
+            0xEF => self.cmd = FlashCmd::Program,
+            0xEE => {
+                if let (Page::Flash(p), off) = self.resolve(hl) {
+                    self.erase_sector(p as usize * PAGE_SIZE + off);
+                    self.cmd = FlashCmd::Read;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// True for flash addresses in the boot sector (the last 16 KiB, i.e. the boot page).
+    /// TI protects that sector in the flash chip itself: program and erase commands aimed
+    /// at it are ignored, whatever the OS or port 14h say.
+    pub fn is_protected(&self, a: usize) -> bool {
+        a >= self.flash.len() - PAGE_SIZE
+    }
+
+    fn erase_sector(&mut self, a: usize) {
+        let (start, len) = self.sector_of(a);
+        if self.is_protected(start) {
+            self.flash_log.push(FlashEvent::Protected { addr: a as u32 });
+            return;
+        }
+        self.flash[start..start + len].fill(0xFF);
+        self.flash_dirty = true;
+        self.flash_log.push(FlashEvent::EraseSector { start: start as u32, len: len as u32 });
+    }
+
     fn flash_write(&mut self, a: usize, val: u8) {
         if !self.flash_unlocked {
             return;
@@ -277,6 +322,11 @@ impl Memory {
                 0x90 => Autoselect,
                 _ => Read,
             },
+            Program if self.is_protected(a) => {
+                // A protected sector drops the command and returns to reading the array.
+                self.flash_log.push(FlashEvent::Protected { addr: a as u32 });
+                Read
+            }
             Program => {
                 // Programming can only clear bits.
                 let old = self.flash[a];
@@ -293,14 +343,13 @@ impl Memory {
             EraseSetup if low == 0xAAA && val == 0xAA => EraseUnlock1,
             EraseUnlock1 if low == 0x555 && val == 0x55 => EraseUnlock2,
             EraseUnlock2 if val == 0x30 => {
-                let (start, len) = self.sector_of(a);
-                self.flash[start..start + len].fill(0xFF);
-                self.flash_dirty = true;
-                self.flash_log.push(FlashEvent::EraseSector { start: start as u32, len: len as u32 });
+                self.erase_sector(a);
                 Read
             }
             EraseUnlock2 if val == 0x10 && low == 0xAAA => {
-                self.flash.fill(0xFF);
+                // Chip erase skips protected sectors.
+                let boot = self.flash.len() - PAGE_SIZE;
+                self.flash[..boot].fill(0xFF);
                 self.flash_dirty = true;
                 self.flash_log.push(FlashEvent::EraseChip);
                 Read
@@ -366,6 +415,51 @@ mod tests {
         for (a, v) in [(0x4AAA, 0xAA), (0x4555, 0x55), (0x4AAA, 0x80), (0x4AAA, 0xAA), (0x4555, 0x55), (0x4000, 0x30)] {
             m.write(a, v);
         }
+        assert_eq!(m.flash[0x8010], 0xFF);
+    }
+
+    #[test]
+    fn boot_sector_is_protected() {
+        let mut m = mem();
+        m.set_map_mode(0);
+        m.set_bank_a(0x1F);
+        for (a, v) in [(0x4AAA, 0xAA), (0x4555, 0x55), (0x4AAA, 0xA0), (0x4010, 0x00)] {
+            m.write(a, v);
+        }
+        assert_eq!(m.flash[0x7C010], 0xFF, "program ignored");
+        assert_eq!(m.read(0x4010), 0xFF, "back in read mode, no error status");
+        m.flash[0x7C010] = 0x12;
+        for (a, v) in [(0x4AAA, 0xAA), (0x4555, 0x55), (0x4AAA, 0x80), (0x4AAA, 0xAA), (0x4555, 0x55), (0x4000, 0x30)] {
+            m.write(a, v);
+        }
+        assert_eq!(m.flash[0x7C010], 0x12, "erase ignored");
+        // Chip erase spares the boot sector.
+        m.flash[0x10] = 0x00;
+        for (a, v) in [(0x4AAA, 0xAA), (0x4555, 0x55), (0x4AAA, 0x80), (0x4AAA, 0xAA), (0x4555, 0x55), (0x4AAA, 0x10)] {
+            m.write(a, v);
+        }
+        assert_eq!((m.flash[0x10], m.flash[0x7C010]), (0xFF, 0x12));
+    }
+
+    #[test]
+    fn emulator_traps() {
+        let mut m = mem();
+        m.set_map_mode(0);
+        m.set_bank_a(0x02);
+        // ED EF: the next write programs (can only clear bits), then back to read mode.
+        m.emulator_trap(0xEF, 0);
+        m.write(0x4010, 0x5A);
+        assert_eq!(m.flash[0x8010], 0x5A);
+        m.write(0x4011, 0x00);
+        assert_eq!(m.flash[0x8011], 0xFF, "one write only");
+        // ED EE: erase the sector holding HL.
+        m.emulator_trap(0xEE, 0x4010);
+        assert_eq!(m.flash[0x8010], 0xFF);
+        // Both need flash unlocked.
+        m.flash_unlocked = false;
+        m.emulator_trap(0xEF, 0);
+        m.flash_unlocked = true;
+        m.write(0x4010, 0x00);
         assert_eq!(m.flash[0x8010], 0xFF);
     }
 

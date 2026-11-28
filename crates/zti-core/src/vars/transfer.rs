@@ -200,7 +200,22 @@ fn wait_edit(calc: &mut Calc, want: bool, ms: u64) -> Result<(), TransferError> 
     Ok(())
 }
 
+/// Run until the OS's keyboard scanner has seen all keys released (best effort, up to `ms`).
+///
+/// TI-OS only reports a key when it differs from the last *debounced* one (`kbdLGSC`), which
+/// clears roughly 70 ms after release. Pressing the same key again before that — e.g. MODE
+/// right after a 2ND+MODE QUIT — is taken as the old key still being held and is ignored.
+fn wait_keys_released(calc: &mut Calc, ms: u64) {
+    let deadline = calc.hw.time + ms * (MASTER_HZ / 1000);
+    while (vat::ram_byte(calc, addr::KBD_LGSC) != 0 || vat::ram_byte(calc, addr::KBD_PSC) != 0)
+        && calc.hw.time < deadline
+    {
+        calc.run_ticks(MASTER_HZ / 1000);
+    }
+}
+
 fn press(calc: &mut Calc, k: Key) {
+    wait_keys_released(calc, 500);
     calc.key(k, true);
     calc.run_ms(80);
     calc.key(k, false);
@@ -219,7 +234,11 @@ fn close_edit_session(calc: &mut Calc) -> Result<(), TransferError> {
 fn reopen_edit_session(calc: &mut Calc) -> Result<(), TransferError> {
     press(calc, Key::Second);
     press(calc, Key::Mode); // 2ND+MODE = QUIT, back to the home screen
-    wait_edit(calc, true, 2000)
+    wait_edit(calc, true, 2000)?;
+    // Leave the keyboard scanner settled, so the caller's (or the next transfer's) first
+    // key press is not swallowed as a repeat of MODE.
+    wait_keys_released(calc, 500);
+    wait_idle(calc, 500)
 }
 
 /// Run `f` with OS calls available. On error the calculator is restored to its prior state;
@@ -263,6 +282,13 @@ fn with_os<T>(
 }
 
 /// Make one system call from a stub in free RAM, starting from the CPU state `base`.
+///
+/// The stub must hand the bcall its input registers intact. `APP_PUSH_ERRORH` (and the
+/// `rst 28h` bcall trampoline) clobber several of them, so the stub saves `HL`, `BC` and `DE`
+/// to a scratch word each and restores them before the actual `bcall`. (`A` is preserved by
+/// `APP_PUSH_ERRORH` itself; the flags register is irrelevant on input.) `HL`/`BC`/`DE` carry
+/// the arguments for the routines that take them — most importantly `_DelVarArc`, which reads
+/// the variable's archive page from `B` (0 = RAM).
 fn run_bcall(calc: &mut Calc, base: &Z80, id: u16, input: Regs, budget_ms: u64) -> Result<Regs, TransferError> {
     let fps = ram_word(calc, addr::FPS);
     let ops = ram_word(calc, addr::OPS);
@@ -273,29 +299,40 @@ fn run_bcall(calc: &mut Calc, base: &Z80, id: u16, input: Regs, budget_ms: u64) 
     let at = ops - 0x100;
     let expect = if at >= 0xC000 { 0 } else { 1 };
     let slot_ok = |a: u16| calc.hw.mem.resolve(a).0 == crate::memory::Page::Ram(expect);
-    if at < 0x8000 || !slot_ok(at) || !slot_ok(at + 0x20) {
+    if at < 0x8000 || !slot_ok(at) || !slot_ok(at + 0x30) {
         return Err(TransferError::NotReady("unexpected memory mapping".into()));
     }
-    let save = at + 22;
-    let after = at + 15;
-    let done = at + 18;
-    let err = at + 20;
-    let [sl, sh] = save.to_le_bytes();
+    // Byte offsets of the control points / scratch words in the stub below.
+    let after = at + 31; // `call APP_POP_ERRORH` right after the bcall returns
+    let done = at + 34; // success spin loop
+    let err = at + 36; // OS error handler lands here
+    let save_hl = at + 38;
+    let save_bc = at + 40;
+    let save_de = at + 42;
+    let [hl_l, hl_h] = save_hl.to_le_bytes();
+    let [bc_l, bc_h] = save_bc.to_le_bytes();
+    let [de_l, de_h] = save_de.to_le_bytes();
     let [el, eh] = err.to_le_bytes();
     let [il, ih] = id.to_le_bytes();
     let [pl, ph] = APP_PUSH_ERRORH.to_le_bytes();
     let [ql, qh] = APP_POP_ERRORH.to_le_bytes();
     #[rustfmt::skip]
     let code = [
-        0x22, sl, sh,       // ld (save),hl
-        0x21, el, eh,       // ld hl,err
-        0xCD, pl, ph,       // call APP_PUSH_ERRORH
-        0x2A, sl, sh,       // ld hl,(save)
-        0xEF, il, ih,       // bcall id
-        0xCD, ql, qh,       // after: call APP_POP_ERRORH
-        0x18, 0xFE,         // done:  jr done
-        0x18, 0xFE,         // err:   jr err
-        0x00, 0x00,         // save
+        0xED, 0x43, bc_l, bc_h, // ld (save_bc),bc
+        0xED, 0x53, de_l, de_h, // ld (save_de),de
+        0x22, hl_l, hl_h,       // ld (save_hl),hl
+        0x21, el, eh,           // ld hl,err
+        0xCD, pl, ph,           // call APP_PUSH_ERRORH
+        0x2A, hl_l, hl_h,       // ld hl,(save_hl)
+        0xED, 0x4B, bc_l, bc_h, // ld bc,(save_bc)
+        0xED, 0x5B, de_l, de_h, // ld de,(save_de)
+        0xEF, il, ih,           // bcall id
+        0xCD, ql, qh,           // after: call APP_POP_ERRORH
+        0x18, 0xFE,             // done:  jr done
+        0x18, 0xFE,             // err:   jr err
+        0x00, 0x00,             // save_hl
+        0x00, 0x00,             // save_bc
+        0x00, 0x00,             // save_de
     ];
     for (i, &b) in code.iter().enumerate() {
         ram_write(calc, at + i as u16, b);

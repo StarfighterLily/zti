@@ -9,23 +9,24 @@ See [docs/zti.md](docs/zti.md) for the project vision.
 |---|---|
 | Z80 core | Complete, incl. undocumented opcodes/flags and MEMPTR. Passes ZEXDOC and ZEXALL. |
 | Models | TI-83+, TI-83+SE, TI-84+, TI-84+SE; auto-detected from the ROM image |
-| Memory | Flash/RAM banking (ports 04-07), memory map modes 0/1, AMD flash program/erase/autoselect, failed-program status |
+| Memory | Flash/RAM banking (ports 04-07), memory map modes 0/1, AMD flash program/erase/autoselect, failed-program status, write-protected boot sector |
 | Peripherals | T6A04 LCD (6/8-bit, all counter modes, Z-scroll), keypad matrix + ON key, interrupt controller, hardware timers, SE crystal timers, CPU speed switching, 84+ clock; USB stubbed as "no cable" |
 | Boot | TI-83+ OS 1.03-1.16, 83+SE, 84+SE OS 2.41/2.55 boot to the home screen and compute |
-| Variables | `.8x*` parse/write; variables can be sent to a booted TI-83+ (the OS creates them via its own bcalls), listed from the VAT, archived, deleted. The transfer machinery closes the home-screen edit session first (all free RAM lives inside it while a command line is being edited — see `vat::is_editing`) |
+| Variables | `.8x*` parse/write; variables can be sent to a booted TI-83+, 83+SE or 84+SE (the OS creates them via its own bcalls), listed from the VAT, archived, deleted. Programs sent this way run, and the OS garbage-collects the archive normally. The transfer machinery closes the home-screen edit session first (all free RAM lives inside it while a command line is being edited — see `vat::is_editing`) |
 | GUI | LCD with grayscale averaging, clickable keypad, keyboard mapping, debugger panel (registers, banks, disassembly, step / step-over), savestates, drag-and-drop ROM loading |
 | Headless | `zti headless` runs a ROM, presses keys, prints the screen as text; instruction trace and profiler for debugging |
 
 **Known issues:**
 
-- TI-83+ *command execution works* (e.g. `5→A`, `7*6=42`), but storing a **list** (`{1,2,3}→L₁`, any size, home screen or program) fails. Root cause: overwriting one of the boot-time
-  L₁–L₆ stat lists makes the OS delete the old one first, and `_DelVarArc` raises ERR:BAD ADDRESS (error 46) inside its VAT walk — it reads a poison `page` byte (0xFC, should be 0 for a RAM
-  variable) and traps. Fresh list creation works (`∟AB`, or `transfer::send_var` of a name that does not already exist); only the delete path is broken.
-  `crates/zti-core/examples/listdel.rs` reproduces it directly (bcall `_DelVarArc` on L₁, with an instruction ring buffer); `errflow.rs` reproduces it from the home screen.
-- The SE-family machines (TI-83+SE, TI-84+/SE) boot and compute but never reach the idle `HALT` after boot, so automated transfers time out ("calculator is busy"); the interrupt loop
-  spins around the SE link-assist/identity ports (`in a,($09)` about half the time, `IFF1=0`). Under investigation.
-- The `TI83p_112.rom` / `ti83pv112.bin` dump starts a "Defragmenting..." pass on boot and ends up writing past the end of the certificate sector. Other dumps of the same OS version boot
-  normally, so this appears to be specific to that image's archive state; still under investigation.
+- The `TI83p_112.rom` / `ti83pv112.bin`, `ti83pv103m.bin` and `ti83pv103m2.bin` dumps never reach the home screen. They hold archived variables, so the OS runs a
+  "Defragmenting..." pass on boot that uses the certificate-area sectors at 78000h/7A000h as scratch space. In these images (and in the other old dumps) those sectors are filled with a
+  7Eh/FEh junk pattern that TI-OS never writes. The OS assumes 78000h is blank, its programs there fail (a 0 bit can't become 1, on real flash too), and after about two emulated
+  minutes it erases the OS page and the CPU spins in erased flash. `ti83pv103.bin`, which has the same junk but no archive, boots fine. This looks like a property of the dumps, not
+  the emulator.
+- The `84PSE_v230/v240/v255.rom` images have a non-genuine boot page (7Fh). Its flash byte-program and sector-erase routines use undefined `ED EF` / `ED EE` opcodes in place of the
+  AMD command sequences. zTI implements both as traps (`Memory::emulator_trap`) so these images can archive and garbage-collect; on real hardware they could not. `ti84sev241.rom`
+  is a genuine 84+SE boot page.
+- The SE link assist (ports 08h-0Dh) is not emulated: port 09h always reads "idle, ready to send" (20h) and port 0Ah reads 0.
 
 ## Building
 

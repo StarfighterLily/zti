@@ -30,6 +30,10 @@ pub mod addr {
     pub const EDIT_CURSOR: u16 = 0x96F6;
     pub const EDIT_TAIL: u16 = 0x96F8;
     pub const EDIT_BTM: u16 = 0x96FA;
+    /// Keyboard scanner state (`kbdLGSC` = last good scan code, `kbdPSC` = previous scan
+    /// code). Both are zero once the OS has seen every key released and debounced.
+    pub const KBD_LGSC: u16 = 0x8440;
+    pub const KBD_PSC: u16 = 0x8441;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,7 +197,9 @@ pub fn list(calc: &Calc) -> Result<Vec<VatEntry>, VatError> {
         if nl == 0 || nl > 8 || p < ptemp + 7 + nl {
             return Err(VatError::Corrupt(p));
         }
-        let name = (0..nl).map(|i| b(p - 7 - i)).collect();
+        // Lists live here too, and the OS stores their names zero-padded (L₁ is `5D 00 00`,
+        // length 3): normalise to the same form as fixed names and files.
+        let name = super::file::trim_name(&(0..nl).map(|i| b(p - 7 - i)).collect::<Vec<_>>());
         out.push(VatEntry { var_type, type_flags, version, address, page, name, vat_addr: p });
         p -= 7 + nl;
     }

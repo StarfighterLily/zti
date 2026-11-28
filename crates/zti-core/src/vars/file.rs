@@ -160,9 +160,14 @@ impl VarFile {
     }
 }
 
-/// Strip trailing NUL padding from an 8-byte name field.
+/// Strip trailing NUL padding from a name field (8 bytes in files, 3 in the VAT).
+///
+/// Names that start with a two-byte token prefix keep their second byte even when it is
+/// zero: L₁ is `5D 00`, [A] `5C 00`, Y₁ `5E 10`, Pic1 `60 00`, GDB1 `61 00`, Str1 `AA 00`.
 pub(crate) fn trim_name(n: &[u8]) -> Vec<u8> {
     let end = n.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    let two_byte = matches!(n.first(), Some(0x5C | 0x5D | 0x5E | 0x60 | 0x61 | 0xAA));
+    let end = if two_byte { end.max(2.min(n.len())) } else { end };
     n[..end].to_vec()
 }
 
@@ -313,6 +318,18 @@ mod tests {
         let back = VarFile::parse(&bytes).unwrap();
         assert!(back.checksum_ok);
         assert_eq!(back, f);
+    }
+
+    #[test]
+    fn trim_keeps_two_byte_token_names() {
+        assert_eq!(trim_name(b"HELLO\0\0\0"), b"HELLO");
+        assert_eq!(trim_name(&[b'A', 0, 0]), [b'A']);
+        assert_eq!(trim_name(&[0x5D, 0, 0, 0, 0, 0, 0, 0]), [0x5D, 0]); // L₁
+        assert_eq!(trim_name(&[0x5D, 0, 0]), [0x5D, 0]); // L₁ as the VAT stores it
+        assert_eq!(trim_name(&[0x5D, b'A', b'B', 0]), [0x5D, b'A', b'B']);
+        assert_eq!(trim_name(&[0x5C, 0, 0]), [0x5C, 0]); // [A]
+        assert_eq!(trim_name(&[0xAA, 0, 0]), [0xAA, 0]); // Str1
+        assert_eq!(trim_name(&[0x5E, 0x10, 0]), [0x5E, 0x10]); // Y₁
     }
 
     #[test]

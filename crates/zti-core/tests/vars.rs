@@ -164,6 +164,54 @@ fn exercise_vars(rom: &str) {
     assert!(c.hw.mem.ram.windows(9).any(|w| w == five), "2+3 should still evaluate");
 }
 
+/// The bcall stub used to clobber the archive-page register (`B`) across `APP_PUSH_ERRORH`,
+/// so deleting or replacing one of the boot-time L₁–L₆ stat lists raised ERR:BAD ADDRESS.
+/// Also checks that L₁ is found by its canonical name `5D 00` (the VAT stores it zero-padded).
+fn exercise_lists(rom: &str) {
+    let mut data = vec![2, 0];
+    data.extend(real("3.5"));
+    data.extend(real("-1E-7"));
+
+    // Delete the pre-existing boot-time stat list L1 (used to raise ERR:BAD ADDRESS).
+    {
+        let Some(mut c) = boot(rom) else { return };
+        transfer::delete_var(&mut c, VarType::LIST, &[0x5D, 0x00]).expect("delete L1");
+    }
+
+    // Replace (delete + recreate) L1 (same ERR:BAD ADDRESS before the fix).
+    {
+        let Some(mut c) = boot(rom) else { return };
+        let l1 = VarEntry { var_type: VarType::LIST, name: vec![0x5D, 0x00], version: 0, archived: false, data: data.clone() };
+        transfer::send_var(&mut c, &l1, &SendOptions::default()).expect("replace L1");
+        let e = vat::find(&c, VarType::LIST, &[0x5D, 0x00]).unwrap().expect("L1 in VAT");
+        assert_eq!(e.display_name(), "L₁");
+        assert_eq!(vat::read(&c, &e).unwrap().data, data, "replaced list data");
+    }
+
+    // A fresh list name (no delete step) also works.
+    {
+        let Some(mut c) = boot(rom) else { return };
+        let fresh = VarEntry { var_type: VarType::LIST, name: vec![0x5D, b'A', b'B'], version: 0, archived: false, data };
+        transfer::send_var(&mut c, &fresh, &SendOptions::default()).expect("send fresh list");
+        assert!(c.hw.mem.ram.windows(fresh.data.len()).any(|w| w == fresh.data), "fresh list data should be in RAM");
+    }
+}
+
+#[test]
+fn lists_ti83p_os116() {
+    exercise_lists("ti83pv116.bin");
+}
+
+#[test]
+fn lists_ti83pse() {
+    exercise_lists("ti83se.rom");
+}
+
+#[test]
+fn lists_ti84pse_os255() {
+    exercise_lists("84PSE_v255.rom");
+}
+
 #[test]
 fn vars_ti83p_os116() {
     exercise_vars("ti83pv116.bin");

@@ -47,6 +47,9 @@ pub trait Bus {
     fn irq_vector(&self) -> u8 {
         0xFF
     }
+    /// An undefined `ED xx` opcode was executed (a real Z80 treats it as an 8 T-state NOP).
+    /// `hl` is the HL register at the time. Hardware may use it for emulator traps.
+    fn undefined_ed(&mut self, _op: u8, _hl: u16) {}
 }
 
 const fn build_sz53p() -> [u8; 256] {
@@ -1055,7 +1058,10 @@ impl Z80 {
                 },
             },
             2 if z <= 3 && y >= 4 => self.exec_block(bus, y, z),
-            _ => 8,
+            _ => {
+                bus.undefined_ed(op, self.hl());
+                8
+            }
         }
     }
 

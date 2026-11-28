@@ -303,6 +303,13 @@ impl Hardware {
                 Model::Ti84p => 0x44,
                 Model::Ti84pSe => 0x55,
             },
+            // SE-class link assist. Port 09 is a read-only status register: bit 0 link
+            // activity interrupt, 3 receiving, 4 byte received (in port 0A), 5 ready to
+            // send (port 0D), 6 error, 7 sending. With no assisted transfer in progress it
+            // reads "ready to send" only. (The OS's idle loop at 0284h refuses to HALT while
+            // any of bits 0/3/4/6/7 is set, so it must not read back latched writes.)
+            0x09 if self.model.is_se_class() => 0x20,
+            0x0A if self.model.is_se_class() => 0x00,
             0x20 => self.cpu_speed,
             0x30 | 0x33 | 0x36 => self.crystal[(p as usize - 0x30) / 3].freq,
             0x31 | 0x34 | 0x37 => self.crystal[(p as usize - 0x31) / 3].ctrl,
@@ -465,6 +472,9 @@ impl Bus for Hardware {
     #[inline]
     fn irq(&self) -> bool {
         self.pending() != 0
+    }
+    fn undefined_ed(&mut self, op: u8, hl: u16) {
+        self.mem.emulator_trap(op, hl);
     }
 }
 
