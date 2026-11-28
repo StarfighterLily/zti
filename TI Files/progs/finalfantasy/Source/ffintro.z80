@@ -1,0 +1,2000 @@
+.LIST
+#define equ .equ
+#define EQU .equ
+#define end .end
+#include "dwedit.inc"
+;-----> Ion Functions
+lVectors	=cmdshad+80
+ionVersion	=lVectors
+ionRandom	=lVectors+3
+ionPutSprite	=lVectors+6
+ionLargeSprite	=lVectors+9
+ionGetPixel	=lVectors+12
+ionFastCopy	=lVectors+15
+ionDetect	=lVectors+18
+ionDecompress	=lVectors+21
+.NOLIST
+NUMROWS = 41 
+; number of rows
+NUMCOLS = 50    ; number of columns
+STARTSPOT = 1477
+#ifdef TI83P		
+	.org progstart-2
+	.db $BB,$6D
+_grbufcpy_V = _copygbuf
+#else		
+	.org progstart
+#endif		
+;========Vars========
+en = Text_Mem
+order = en+1
+;|player1|2|3|enemy1|2|3|4|
+type = order+8
+temp2 = type+2
+temp3 = temp2+2
+gilgot = temp3+2
+expgot = gilgot+1
+type2 = expgot+1
+temp4 = expgot+2
+power = temp4+2
+temp5 = power+2
+temp1 = temp5+2
+wpnnum = temp1+2
+gotexp = wpnnum+1
+mapcheck = gotexp+2
+mapcheck2 = mapcheck+2
+;====================
+		xor a	
+		jr nc,prog_start
+Title: .db "Final Fantasy v1 Intro",0	
+prog_start:
+ set textwrite,(iy+sgrflags)    ; _vputs writes directly to graph
+ set appTextSave,(iy+appFlags)
+start:
+; ld ix,map
+; ld de,1519
+; call mapdetect
+; ld hl,(yourspot)
+; ld (chspot),hl
+; call drwship
+ jp intro
+mainmap:
+ ld de,(mapxspot)
+ ld ix,map
+ call mapdetect
+ ld hl,(chspot)		;find airship
+ ld de,(airx)
+ add hl,de
+ ld (airspot),hl
+ ld hl,(chspot)		;find ship
+ ld de,(chx)
+ add hl,de
+ ld (chspot),hl
+ ret
+FindHeader:
+ ld a,(storypos)
+ sla a
+ ld e,a
+ ld d,0
+ ld hl,mapheaders
+ add hl,de
+ ld a,(hl)
+ ld (temp3),a
+ inc hl
+ ld a,(hl)
+ ld (temp3+1),a
+ ret
+mapdetector:
+ ld a,(storypos)
+ or a
+ jr z,mainmap
+ call findheader
+ ld ix,(temp3)
+ ld de,(mapxspot)
+mapdetect:
+ ld hl,(vat)
+ push de
+ call ionDetect
+ jp nz,missingmap
+ push hl
+ call stater
+ ld (mapcheck2),de
+ call stater
+ ld (sprites),de
+ pop hl
+ push hl
+ ld de,12
+ sbc hl,de
+ ld (mapcheck),hl
+ pop hl
+ pop de
+ ld (chspot),hl
+ ld (mapxspot),de
+ add hl,de
+ ld de,4
+ add hl,de
+ ld (mapstart),hl
+ ld de,205
+ add hl,de
+ ld (yourspot),hl
+ ret
+ 
+itall2:
+ call drwship
+ call drwship2
+ jr calldelay3
+itall:
+ call drwship
+calldelay3:
+ call delay
+ call delay
+ call delay
+ ret
+drwshiper:
+ push af
+ call itall2
+ call cup
+ pop af
+ dec a
+ cp 0
+ ret z
+ jp drwshiper
+drwmanup:
+ push af
+ call moveup
+ call drwship
+ pop af
+ dec a
+ cp 0
+ ret z
+ jp drwmanup
+drwmandwn:
+ push af
+ call movedown
+ call drwship
+ pop af
+ dec a
+ cp 0
+ ret z
+ jp drwmandwn
+drwmanleft:
+ push af
+ call moveleft
+ call drwship
+ pop af
+ dec a
+ cp 0
+ ret z
+ jp drwmanleft
+intro:
+; jp skipintro		;for testing
+ ld a,4
+ ld (chleft),a
+ ld ix,castle2
+ ld de,1318
+ call mapdetect
+ call itall
+ call moveup
+ ld a,20
+ ld (temp),a
+ ld hl,Atext1
+ call tdloop
+ ld	hl,screen1
+ ld	de,plotsscreen
+ ld	bc,768
+ ldir
+ call	ionFastCopy
+ bcall(_grbufcpy)
+ ld a,9
+ ld (temp),a
+ ld hl,Btext
+ call tdloop
+ ld	hl,screen2
+ ld	de,plotsscreen
+ ld	bc,768
+ ldir
+ call	ionFastCopy
+ bcall(_grbufcpy)
+ ld a,5
+ ld (temp),a
+ ld hl,Ctext
+ call tdloop
+ ld	hl,screen3
+ ld	de,plotsscreen
+ ld	bc,768
+ ldir
+ call	ionFastCopy
+ bcall(_grbufcpy)
+ ld a,24
+ ld (temp),a
+ ld hl,Dtext
+ call tdloop
+ call itall
+ ld a,9
+ ld (temp),a
+ ld hl,Etext
+ call tdloop
+ ld a,5
+ call drwmandwn
+ ld a,2
+ ld (temp),a
+ ld hl,Wtext1
+ call tdloop
+ ld a,9
+ call drwmandwn 
+; ld ix,map
+; ld de,StartSpot
+; call mapdetect
+; call itall
+ xor a
+ ld hl,(yourspot)		;uncomment from here
+ ld de,58
+ sbc hl,de
+ ld (chspot),hl
+ call itall
+
+ ld a,8
+ call drwmanleft
+ call moveup
+; ld a,3
+; call drwshiper
+; call showtext1
+ ld a,10
+; ld a,7
+ call drwshiper
+ ld a,5
+ ld (chleft),a
+ call drwship
+ ld a,1
+ ld (pos),a
+ call moveup
+ ld a,3
+ ld (temp),a
+ ld hl,intro4
+ call tdloop
+ call sup
+ call sup
+ call sup
+ call sup
+ ld a,2
+ ld (temp),a
+ ld hl,intro7
+ call tdloop
+ call getkeypress
+ call sdn
+ call sdn
+ call sdn
+ call sdn
+ ld a,11
+ call drwmanup
+ call showtext1
+skipintro:
+ ld a,0
+ ld (storypos),a
+ jp drwship
+sup:
+ call screenup
+ call screenup
+ call screenup
+ ret
+sdn:
+ call screendown
+ call screendown
+ call screendown
+ ret
+nogo:
+ ld a,20
+ pop hl
+ pop hl
+ pop hl
+ ret
+mapleft:
+ ld de,1
+mapfinish1:
+ xor a		;clear carry flag
+ push hl
+ push hl
+ push hl
+ ld hl,(mapxspot)
+ sbc hl,de
+ jp c,nogo
+ ld (mapxspot),hl
+ ld hl,(mapstart)
+ sbc hl,de
+ ld (mapstart),hl
+ pop hl
+ pop hl
+ pop hl
+ ret
+mapup:
+ ld de,numcols
+ jp mapfinish1
+mapright:
+ ld de,1
+mapfinish2:
+ xor a		;clear carry flag
+ push hl
+ ld hl,(mapxspot)
+ add hl,de
+ push de
+ push hl
+ ld de,1639
+ sbc hl,de
+ jp nc,nogo
+ pop hl
+ pop de
+ ld (mapxspot),hl
+ ld hl,(mapstart)
+ add hl,de
+ ld (mapstart),hl
+ pop hl
+ ret
+mapdown:
+ ld de,50
+ jp mapfinish2
+getinshipleft:
+ call mapleft
+        ld (yourspot),hl
+	jr getinship
+getinshipright:
+ call mapright
+        ld (yourspot),hl
+	jr getinship
+getinshipup:
+ call mapup
+        ld (yourspot),hl
+	jr getinship
+getinshipdown:               ; and more
+ call mapdown
+        ld (yourspot),hl
+getinship:
+ call delay
+ ld hl,(yourspot)
+ ld a,(hl)
+ cp 34
+ jp z,getinair
+ call delay
+ ld hl,(yourspot)
+ ld (chspot),hl
+ ld a,2
+ ld (pos),a
+ jp keyloop
+getinair:
+ call delay
+ ld hl,(yourspot)
+ ld (airspot),hl
+ ld a,3
+ ld (pos),a
+ call screendown
+ call drwairship
+ jp keyloop
+moveleft:
+	ld a,3
+	ld (dir),a
+        ld hl,(yourspot)             
+        dec hl
+        ld a,(hl)
+	cp 13
+	jp z,getinshipleft
+	cp 34
+	jp z,getinshipleft
+ push hl
+ call checkspot
+ pop hl
+        cp 13
+        jp nc,keyloop
+ ld (hl),a
+ call mapleft
+        ld (yourspot),hl
+        jp keyloop
+moveright:
+	ld a,1
+	ld (dir),a
+        ld hl,(yourspot)
+        inc hl                       ; same stuff
+        ld a,(hl)
+	cp 13
+	jp z,getinshipright
+	cp 34
+	jp z,getinshipright
+ push hl
+ call checkspot
+ pop hl
+        cp 13
+        jp nc,keyloop
+ ld (hl),a
+ call mapright
+        ld (yourspot),hl
+        jp keyloop
+moveup:
+	ld a,4
+	ld (dir),a
+        ld hl,(yourspot)
+        ld de,NUMCOLS
+	sbc hl,de
+        ld a,(hl)
+	cp 13
+	jp z,getinshipup                 ; next/previous row
+	cp 34
+	jp z,getinshipup
+ push hl
+ call checkspot
+ pop hl
+        cp 13
+        jp nc,keyloop 
+ ld (hl),a
+ call mapup
+        ld (yourspot),hl
+        jp keyloop
+movedown:
+	ld a,2
+	ld (dir),a
+        ld hl,(yourspot)
+        ld de,NUMCOLS
+	add hl,de
+        ld a,(hl)
+	cp 13
+	jp z,getinshipdown
+	cp 34
+	jp z,getinshipdown
+ push hl
+ call checkspot
+ pop hl
+        cp 13
+        jp nc,keyloop               ; and more
+ ld (hl),a
+ call mapdown
+        ld (yourspot),hl
+keyloop:
+; ld a,(storypos)
+; cp 10
+; ret z
+ ld a,0
+ ld (temp3),a
+ call delay
+ call drawmap
+ ld a,(pos)
+ cp 2 
+ jp z,skip
+; cp 3
+; jp z,loopstart
+ ld a,(dir)
+ push af
+ cp 4
+ call z,dup2
+ pop af
+ push af
+ cp 1
+ call z,drt2
+ pop af
+ push af
+ cp 2
+ call z,ddn2
+ pop af
+ cp 3
+ call z,dlf2
+skip:
+; call drwship
+ bcall(_grbufcpy_V)
+ ret
+drwship:
+; push af
+; ld a,(storypos)
+; or a
+; jp nz,keyloop		;don't drw ship if not main map
+ call drwairship	;begin if main map
+ call chspoter
+ cp 1
+ jr z,shipa
+ cp 2
+ jr z,shipb
+ cp 3
+ jr z,shipc
+ cp 5
+ jr z,broken
+ ld (hl),13
+ ld (chspot),hl
+ ret
+shipa:
+ ld (hl),14
+ ld (chspot),hl 
+ jp keyloop
+shipb:
+ ld (hl),15
+ ld (chspot),hl 
+ jp keyloop
+shipc:
+ ld (hl),16
+ ld (chspot),hl 
+ jp keyloop
+broken:
+ ld (hl),33
+ ld (chspot),hl
+ jp keyloop
+drwairship:
+ ld hl,(airspot)
+ ld a,(airprev)
+ ld (hl),a
+ ld hl,(airspot)
+ ld a,(hl)
+ ld (airprev),a
+ ld a,(airleft)
+
+ ld hl,airspin
+ dec a
+ ld d,0
+ ld e,a
+ add hl,de
+ ld a,(hl)
+ ld hl,(airspot)
+ ld (hl),a
+ ld (airspot),hl
+ jp ionfastcopy
+;land:
+; ld hl,(airspot)
+; ld a,(hl)
+; cp 0
+; jp nz,loopstart
+; ld a,1
+; ld (pos),a
+; ld a,4
+; ld (airleft),a
+; call drwairship
+; call screenup
+; jp drwship
+getoff:
+ ld a,1
+ ld (pos),a
+ ld a,0
+ ld (chleft),a
+ jp drwship
+drwship2:
+ push af
+  ld hl,(chspot)
+  ld a,(chprev)
+  ld (hl),a
+ pop af
+ ld hl,(chspot)
+ ld a,(hl)
+ ld (chprev),a
+ ret
+drwship3:
+ ld hl,(airspot)
+ ld a,(hl)
+ ld (airprev),a
+ call drawmap
+ ret
+spoter:
+ ld (chspot),hl
+ ld (yourspot),hl
+ ret
+clf:
+ ld hl,(chspot)
+ dec hl
+ ld  a,(hl)
+ cp 0
+ jp z,getoff
+ cp 31
+ jp nz,drwship
+ call mapleft
+ cp 20
+ jp z,drwship
+ ld a,(hl)
+ ld (chprev),a
+ ld a,1
+ ld (chleft),a
+ ld (hl),9
+ call spoter
+ jp drwship
+crt:
+ ld hl,(chspot)
+ inc hl
+ ld a,(hl)
+ cp 0
+ jp z,getoff
+ cp 31
+ jp nz,drwship
+ call mapright
+ cp 20
+ jp z,drwship
+ ld a,(hl)
+ ld (chprev),a
+ ld a,4
+ ld (chleft),a
+ ld (hl),8
+ call spoter
+ jp drwship
+cup:
+ ld hl,(chspot)
+ ld de,NUMCOLS
+ xor a
+ sbc hl,de
+ ld a,(hl)                   ; next/previous row
+ cp 0
+ jp z,getoff
+ cp 31
+ jp nz,drwship
+ call mapup
+ cp 20
+ jp z,drwship
+ ld a,(hl)
+ ld (chprev),a
+ ld a,2
+ ld (chleft),a
+ ld (hl),10  
+ xor a        
+ call spoter
+ ld a,(storypos)
+ cp 0
+ ret nz
+ jp drwship
+cdn:
+ ld hl,(chspot)
+ ld de,NUMCOLS
+ add hl,de
+ ld a,(hl)
+ cp 0
+ jp z,getoff
+ cp 31
+ jp nz,drwship
+ call mapdown
+ cp 20
+ jp z,drwship
+ ld a,(hl)
+ ld (chprev),a
+ ld a,3
+ ld (chleft),a
+ ld (hl),11
+ call spoter
+ jp drwship
+loadandret:
+ ld a,1
+ ld (temp3),a
+ ld a,(mapxspot)
+ ret
+Longdelay:
+ call calldelay3
+ call calldelay3
+ ret
+delay:
+ ei
+ halt
+ halt
+ halt
+ halt
+ ret
+suprd:
+ ld b,17
+ ei
+spd:
+ halt
+ djnz spd
+ ret
+boxer:
+ ld a,0
+ ld b,48
+ ld c,32
+ ld d,56
+ call textboxer
+ ld hl,3304h
+ ld (PENCOL),hl
+ ret
+showtext1:
+ ld a,2
+ ld hl,intro1
+ jp tdloop
+getkeypress:
+; ld a,(pos)
+; cp 3
+; call z,airloop
+ call calldelay3
+ ld a,0ffh		;reset keyport
+ out (1),a		;necessary code
+ ld a,0FEh          ; Check the arrow keys
+ out (1),a
+ in a,(1)
+ cp kDown  
+ ret z
+ cp kLeft
+ ret z
+ cp kRight
+ ret z
+ cp kUp
+ ret z
+ ld a,$BF          ; Check 2nd and more
+ out (1),a
+ in a,(1)
+ cp 223
+ ret z
+ cp 127
+ ret z
+ cp kMode
+ ret z
+ cp ky
+ ret z
+ ld a,0ffh
+ out (1),a
+ ld a,0dfh
+ out (1),a
+ in a,(1)
+ cp 127
+ ret z
+ jr getkeypress
+screendown:
+ ld de,NUMCOLS
+ ld hl,(mapstart)
+ add hl,de
+ ld (mapstart),hl
+ call drawmap
+ bcall(_grbufcpy)
+ ret
+screenup:
+ ld de,NUMCOLS
+ ld hl,(mapstart)
+ sbc hl,de
+ ld (mapstart),hl
+ call drawmap
+ bcall(_grbufcpy)
+ call calldelay3
+ ret
+CheckSpot:	;add detection here
+ or a
+ ret z
+; cp 120
+; jr z,turnto0
+; cp 121
+; jr z,turnto0
+; cp 39
+; jr z,checkshop
+; cp 17
+; jp z,garlandfight
+; cp 18
+; jp z,morganafight
+; cp 19
+; jp z,battle
+; cp 20
+; jp z,battle
+ push af
+ ld hl,(mapcheck)
+ ld de,(mapcheck2)
+ add hl,de
+ push hl
+checkloop:
+ pop hl
+ call stater
+ push hl
+ ld h,d
+ ld l,e
+ ld de,1
+ sbc hl,de
+ jr c,checkend
+ sbc hl,de
+ jr c,checkmove
+ sbc hl,de
+ jr c,checktalk
+ sbc hl,de
+ jr c,checkchest
+ jr checkloop
+checkmove:
+ pop hl
+ call stater
+ pop af
+ push af
+ cp e
+ jr nz,returncheck
+ call stater
+ ld a,e
+ ld (storypos),a
+ call stater
+ ld (mapxspot),de
+ call mapdetector
+ pop af
+ ld a,190
+ ret
+checkchest:
+ pop hl
+ call stater
+ pop af
+ push af
+ cp 32
+ jr nz,returncheck
+; ld a,e
+ push de
+ call stater
+ push de
+ call stater
+ ld hl,(mapcheck)
+ add hl,de
+ ld a,1
+ call tdloop
+ pop de
+ ld hl,items
+ add hl,de
+ ld a,(hl)
+ inc a
+ ld (hl),a
+ pop de
+ pop af
+ ld a,e
+ ret
+checktalk:
+ pop hl
+ call stater
+ pop af
+ push af
+ cp e
+ jr nz,returncheck
+ call stater
+ ld a,e
+ ld (temp),a
+ call stater
+ ld hl,(mapcheck)
+ add hl,de
+ pop af
+ jp tdloop2
+checkend:
+ pop hl
+ pop af
+ ret
+returncheck:
+ call stater
+ push hl
+ jp checkloop
+drawmap:
+ bcall(_grbufclr)
+ ld hl,(mapSTART)
+ ld de,plotsscreen   
+ ld c,8
+drawMapY:
+ ld b,12
+drawMapX:
+ ld a,(hl)
+; cp 130
+; jr nc,tileISempty
+ or a
+ jr z,tileISempty
+  push hl
+   push bc
+    ld b,a
+    push de
+     ld hl,(sprites)
+     ld de,(mapcheck)
+     add hl,de
+     ld de,8
+     sbc hl,de
+getSPRITE:
+     ld de,8
+     add hl,de
+     djnz getSPRITE
+    pop de
+    push de
+     ld a,8
+drawTILE:
+     ldi
+     push hl
+      ld hl,11
+      add hl,de
+      ex de,hl
+     pop hl
+     dec a
+     jr nz,drawTILE
+    pop de
+   pop bc
+  pop hl
+tileISempty:
+  inc hl
+  inc de
+  djnz drawMapX
+  push de
+   ld de,NUMCOLS-12		; we moved over 11 columns during the X loop.
+   add hl,de			;   so we only need to advance totalCOLS - 11.
+  pop de
+  push hl
+   ld hl,84			; de = de + 12(BytesPerRow)*7(ColsDown)
+   add hl,de
+   ex de,hl
+  pop hl
+  dec c
+  jr nz,drawMapY
+  ret
+statdrwrend:
+ pop hl
+ pop hl
+ ret
+;introship:
+; call chspoter
+; cp 1
+; jp z,shipa
+; cp 2
+; jp z,shipb
+; cp 3
+; jp z,shipc
+; cp 5
+; jp z,broken
+; ld (hl),13
+; ld (chspot),hl
+; jp keyloop
+;shipa:
+; ld (hl),14
+; ld (chspot),hl 
+; jp keyloop
+;shipb:
+; ld (hl),15
+; ld (chspot),hl 
+; jp keyloop
+;shipc:
+; ld (hl),16
+; ld (chspot),hl 
+; jp keyloop
+;broken:
+; ld (hl),33
+; ld (chspot),hl
+; jp keyloop
+drwmantop:
+ ld e,28
+ jr drwman
+drwmanbtm:
+ ld e,36
+drwman:
+ push de
+ push hl
+ ld a,40
+ call msprite
+ pop hl
+ ld de,8
+ add hl,de
+ ld a,40
+ pop de
+ call msprite2
+ ld hl,(yourspot)
+ ld a,(hl)
+ ret
+drwstuff:
+ call drwmanbtm
+ bcall(_grbufcpy)
+ call delay
+ jp drawmap
+dup2:
+ ld hl,(yourspot)
+ ld a,(hl)
+ cp 12
+ ret z
+ ld hl,manu1
+ call drwmantop
+ cp 5
+ ret z
+ cp 8
+ ret z
+ ld hl,manu3
+ call drwstuff
+ ld hl,manu1
+ call drwmantop
+ cp 5
+ ret z
+ cp 8
+ ret z
+ ld hl,manu2
+ jr drwmanbtm
+drt2:
+ ld hl,(yourspot)
+ ld a,(hl)
+ cp 12
+ ret z
+ ld hl,manr1
+ call drwmantop
+ cp 5
+ ret z
+ cp 8
+ ret z
+ ld hl,manr3
+ call drwstuff
+ ld hl,manr1
+ call drwmantop
+ cp 5
+ ret z
+ cp 8
+ ret z
+ ld hl,manr2
+ jr drwmanbtm
+ddn2:
+ ld hl,(yourspot)
+ ld a,(hl)
+ cp 12
+ ret z
+ ld hl,mand1
+ call drwmantop
+ cp 5
+ ret z
+ cp 8
+ ret z
+ ld hl,mand3
+ call drwstuff
+ ld hl,mand1
+ call drwmantop
+ cp 5
+ ret z
+ cp 8
+ ret z
+ ld hl,mand2
+ jp drwmanbtm
+dlf2:
+ ld hl,(yourspot)
+ ld a,(hl)
+ cp 12
+ ret z
+ ld hl,manl1
+ call drwmantop
+ cp 5
+ ret z
+ cp 8
+ ret z
+ ld hl,manl3
+ call drwstuff
+ ld hl,manl1
+ call drwmantop
+ cp 5
+ ret z
+ cp 8
+ ret z
+ ld hl,manl2
+ jp drwmanbtm
+missingmap:
+ pop hl
+ ld a,2
+ ld hl,missingtext
+ jp tdloop
+chspoter:
+  ld hl,(chspot)
+  ld a,(chprev)
+  ld (hl),a
+ ld hl,(chspot)
+ ld a,(hl)
+ ld (chprev),a
+ ld a,(chleft)
+ ret
+TDloop:
+ ld (temp),a
+TDloop2:
+ ld de,$0304
+ push af
+ push ix
+ push bc
+ push hl
+ push de
+ xor a
+ ld b,0
+ ld c,88
+ ld d,16
+ call textboxer
+ pop de
+ pop hl
+ pop bc
+ pop ix
+ ld a,(temp)
+ dec a
+ ld (temp),a
+ or a
+ jr z,EndTD
+ pop af
+ call DISPSTRING	
+ ld d,$09
+ push af
+ ld a,(temp)
+ dec a
+ ld (temp),a
+ or a
+ jr z,EndTD
+ pop af
+ call DISPSTRING
+ ld d,$0F
+ push af
+ ld a,(temp)
+ dec a
+ ld (temp),a
+EndTD:
+ pop af
+ call DISPSTRING3
+ push af
+ ld a,(temp)
+ or a
+ jr z,StopTD
+ pop af
+ jr TDloop2
+StopTD:
+ pop af
+ ret
+textboxer:
+ ld (xstart),a
+ ld a,b
+ ld (ystart),a
+ ld a,c
+ ld (xend),a
+ ld a,d
+ ld (yend),a
+Textbox:
+ ld a,(xstart)
+ ld (xax),a
+ ld (xaxz),a
+ ld a,(ystart)
+ ld (yax),a
+ ld (yaxz),a
+Textboxdrw:
+ ld a,(xstart)
+ ld h,a
+ ld a,(xax)
+ cp h
+ jp z,lftside
+ ld a,(ystart)
+ ld h,a
+ ld a,(yax)
+ cp h
+ jp z,topside
+ ld a,(yend)
+ ld h,a
+ ld a,(yax)
+ cp h
+ jp z,btmside
+ ld a,(xend)
+ ld h,a
+ ld a,(xax)
+ cp h
+ jp z,rtside
+ jp blankdrw
+lftside:
+ ld a,(ystart)
+ ld h,a
+ ld a,(yax)
+ cp h
+ jp z,toplftside
+ ld a,(yend)
+ ld h,a
+ ld a,(yax)
+ cp h
+ jp z,btmlftside
+ ld b,8
+ ld a,(xax)
+ add a,b
+ ld (xaxz),a
+ ld hl,lft
+ jp next
+topside:
+ ld a,(xend)
+ ld h,a
+ ld a,(xax)
+ cp h
+ jp z,toprtside
+ ld b,8
+ ld a,(xax)
+ add a,b
+ ld (xaxz),a
+ ld hl,top
+ jp next
+toplftside:
+ ld b,8
+ ld a,(xax)
+ add a,b
+ ld (xaxz),a
+ ld hl,toplft
+ jr next
+toprtside:
+ ld b,8
+ ld a,(yax)
+ add a,b
+ ld (yaxz),a
+ ld a,(xstart)
+ ld (xaxz),a
+ ld hl,toprt
+ jr next
+btmside:
+ ld a,(xend)
+ ld h,a
+ ld a,(xax)
+ cp h
+ jr z,btmrtside
+ ld b,8
+ ld a,(xax)
+ add a,b
+ ld (xaxz),a
+ ld hl,btm
+ jr next
+btmlftside:
+ ld b,8
+ ld a,(xax)
+ add a,b
+ ld (xaxz),a
+ ld hl,btmlft
+ jr next
+btmrtside:
+ ld hl,btmrt
+ jr stop
+rtside:
+ ld b,8
+ ld a,(yax)
+ add a,b
+ ld (yaxz),a
+ ld a,(xstart)
+ ld (xaxz),a
+ ld hl,rt
+ jr next
+blankdrw:
+ ld b,8
+ ld a,(xax)
+ add a,b
+ ld (xaxz),a
+ ld hl,blank
+ jr next
+next:
+ ld a,(yax)
+ ld e,a
+ ld a,(xax)
+ call sprite
+ ld a,(xaxz)
+ ld (xax),a
+ ld a,(yaxz)
+ ld (yax),a
+ jp Textboxdrw
+stop:
+ ld a,(yax)
+ ld e,a
+ ld a,(xax)
+ call sprite
+ ret
+stater:
+ ld a,(hl)
+ ld e,a
+ inc hl
+ ld a,(hl)
+ ld d,a
+ inc hl
+ ret
+PutSprite:
+        ld      (hl),a
+        inc     de
+        push    bc
+        ld      bc,12
+        add     hl,bc
+        pop     bc
+	ret
+SPRITE:
+	call findPix
+ALOP1:  ld      a,(de)
+        call PutSprite
+        djnz    ALOP1
+	ret
+findPix:
+        push    hl              ; Save sprite address
+        ld      hl,0		; Do y*12
+        ld      d,0
+        add     hl,de
+        add     hl,de
+        add     hl,de
+        add     hl,hl
+        add     hl,hl		; Do x/8
+        ld      e,a
+        srl     e
+        srl     e
+        srl     e
+        add hl,de
+        ld      de,plotsscreen
+        add     hl,de           ; Add address to graphbuf
+        pop     de              ; de->sprite
+        ld      b,8
+	ret
+SPRITE2:
+	call findPix
+ALOP2:  ld      a,(de)
+        or      (hl)
+        call PutSprite
+        djnz    ALOP2
+	ret
+mSPRITE:
+	call findPix
+aALOP1: ld      a,(de)
+	and	(hl)
+        call PutSprite
+        djnz    aALOP1
+	ret
+mSPRITE2:
+	call findPix
+aALOP2: ld      a,(de)
+        xor      (hl)            ; xor=erase/blit
+        call PutSprite
+        djnz    aALOP2
+	ret
+DISPSTRING:
+ ld (pencol),de
+ bcall(_vputs)     ;Display the string
+ push af
+ push ix
+ push bc
+ push hl
+ push de
+ call ionfastcopy
+ pop de
+ pop hl
+ pop bc
+ pop ix
+ pop af
+ ret
+; jp fastcopy
+DISPSTRING3:
+ call DISPSTRING
+ push af
+ push ix
+ push bc
+ push hl
+ push de
+ ld a,(temp)
+ or a
+ jr z,skippoint
+ ld b,3
+ ld a,88
+ ld l,18
+ ld ix,ptdown
+ call ionPutSprite
+skippoint:
+ bcall(_grbufcpy)
+WaitKey:
+ push hl
+ bcall(_getcsc)
+ pop hl
+ cp G_ENTER
+ ret z
+ cp G_2nd
+ jr nz,WaitKey
+ pop de
+ pop hl
+ pop bc
+ pop ix
+ pop af
+ ret
+sprites:
+ .dw 0
+manl1:
+ .db 11111111b
+ .db 11111111b
+ .db 10001111b
+ .db 00000001b
+ .db 00000011b
+ .db 10000001b
+ .db 10000011b
+ .db 10000001b
+
+ .db 00000000b
+ .db 00000000b
+ .db 01110000b
+ .db 11111110b
+ .db 11111100b
+ .db 01001110b
+ .db 01000100b
+ .db 01111010b
+manl2:
+ .db 00000001b
+ .db 00000001b
+ .db 00000011b
+ .db 11000111b
+ .db 11000111b
+ .db 10000111b
+ .db 11111111b
+ .db 11111111b
+
+ .db 10110110b
+ .db 11011110b
+ .db 10111100b
+ .db 00110000b
+ .db 00111000b
+ .db 01111000b
+ .db 00000000b
+ .db 00000000b
+manl3:
+ .db 00000001b
+ .db 00000001b
+ .db 00000011b
+ .db 11000111b
+ .db 00000001b
+ .db 10001001b
+ .db 11011101b
+ .db 11111111b
+
+ .db 10110110b
+ .db 11011110b
+ .db 10111100b
+ .db 00111000b
+ .db 11111110b
+ .db 01110110b
+ .db 00100010b
+ .db 00000000b
+manr1:
+ .db 11111111b
+ .db 11111111b
+ .db 11110001b
+ .db 10000000b
+ .db 11000000b
+ .db 10000001b
+ .db 11000001b
+ .db 10000001b
+
+ .db 00000000b
+ .db 00000000b
+ .db 00001110b
+ .db 01111111b
+ .db 00111111b
+ .db 01110010b
+ .db 00100010b
+ .db 01011110b
+manr2:
+ .db 10000000b
+ .db 10000000b
+ .db 11000000b
+ .db 11110011b
+ .db 11100011b
+ .db 11100001b
+ .db 11111111b
+ .db 11111111b
+
+ .db 01101101b
+ .db 01111011b
+ .db 00111101b
+ .db 00001100b
+ .db 00011100b
+ .db 00011110b
+ .db 00000000b
+ .db 00000000b
+manr3:
+ .db 10000000b
+ .db 10000000b
+ .db 11000000b
+ .db 11100011b
+ .db 10000000b
+ .db 10010001b
+ .db 10111011b
+ .db 11111111b
+
+ .db 01101101b
+ .db 01111011b
+ .db 00111101b
+ .db 00011100b
+ .db 01111111b
+ .db 01101110b
+ .db 01000100b
+ .db 00000000b
+mand1:
+ .db 11111111b
+ .db 11111111b
+ .db 11000111b
+ .db 10000001b
+ .db 10000011b
+ .db 10000001b
+ .db 10000011b
+ .db 00000001b
+
+ .db 00000000b
+ .db 00000000b
+ .db 00111000b
+ .db 01111110b
+ .db 01111100b
+ .db 01000110b
+ .db 01000100b
+ .db 11101110b
+mand2:
+manu3:
+ .db 00000001b
+ .db 00000001b
+ .db 10000011b
+ .db 11000111b
+ .db 11000111b
+ .db 11000011b
+ .db 11111111b
+ .db 11111111b
+
+ .db 11010110b
+ .db 10101110b
+ .db 01101100b
+ .db 00111000b
+ .db 00111000b
+ .db 00111100b
+ .db 00000000b
+ .db 00000000b
+mand3:
+manu2:
+ .db 00000001b
+ .db 00000001b
+ .db 10000011b
+ .db 11000111b
+ .db 11000111b
+ .db 10000111b
+ .db 11111111b
+ .db 11111111b
+
+ .db 11010110b
+ .db 11101010b
+ .db 01101100b
+ .db 00111000b
+ .db 00111000b
+ .db 01111000b
+ .db 00000000b
+ .db 00000000b
+manu1:
+ .db 11111111b
+ .db 11111111b
+ .db 11000111b
+ .db 00000011b
+ .db 10000011b
+ .db 00000011b
+ .db 10000011b
+ .db 00000001b
+
+ .db 00000000b
+ .db 00000000b
+ .db 00111000b
+ .db 11111100b
+ .db 01111100b
+ .db 11111100b
+ .db 01000100b
+ .db 11111110b
+;==Battle & Misc. Sprites==
+shadow:
+ .db %00000000
+ .db %00000000
+ .db %00111100
+ .db %11111111
+ .db %00111100
+ .db %00000000
+ .db %00000000
+ .db %00000000
+cape:
+ .db %00000010
+ .db %00000100
+ .db %00001000
+ .db %10111100
+ .db %11111000
+ .db %10000000
+ .db %00000000
+ .db %10000110
+ .db %11001101
+ .db %11111011
+ .db %11001110
+ .db %10000000
+ .db %10000000
+point:
+	.db %00000000
+	.db %00111110
+	.db %01000001
+	.db %10001110
+	.db %10000100
+	.db %11001100
+	.db %01111000
+	.db %00000000
+ptdown:
+	.db %11111000
+	.db %01110000
+	.db %00100000
+invert:
+    .db     255,255,255,192,255,255,255,192,255,255,255,192
+    .db     255,255,255,192,255,255,255,192,255,255,255,192
+    .db     255,255,255,192
+;========Varialbes=========
+;==========================
+;========Just Stuff========
+airspin:
+ .db 36,40,38,34,35,37,41,39
+airspin2:
+ .db 6,7,8,5,4,1,2,3
+;==========================
+stathero1:
+ .db 58,100,1,0,0,0,35
+ .dw 0,35,35,0
+; .db 8,10,1,0,0,0,35
+; .dw 0,35,35,fighter
+stathero2:
+ .db 55,70,1,0,5,5,20
+ .dw 0,30,30,0
+; .db 5,7,1,0,5,5,20
+; .dw 0,30,30,blmage
+stathero3:
+ .db 55,70,1,0,5,5,20
+ .dw 0,30,30,0
+; .db 5,7,1,0,5,5,20
+; .dw 0,30,30,whtmage
+Magic2: .db 1,0,0,0,0,0,0
+;|cure1|cure2|cureall|heal|life|sleep|soft|
+;#=known spell      0=unknown spell
+Magic3: .db 1,0,0,0,0,0,0
+;|lit1|lit2|fire1|fire2|blizzard|quake|omega|
+;#=known spell      0=unknown spell
+items: .db 0,0,0,0
+;|potion|elixer|tent|life|
+wpns: .db 0,0,0,0,0,0,0,0,0
+;|m. staff|s. sword|masmune|t. hamr|excalib|
+mapxspot: .db 0
+mapyspot: .db 0
+storypos: .db 0
+mapstart: .db 0,0
+yourspot: .db 0,0
+chspot: .db 0,0
+airspot: .db 0,0
+chprev: .db 31
+airprev: .db 0
+dir: .db 0
+chleft: .db 0
+airleft: .db 0
+gil: .dw 0
+pos: .db 0
+chx: .dw 0
+airx: .dw 0
+buffer: .dw 0,0,0	;because i didn't feel like counting :)
+;=========Var New=========
+nstathero1:
+ .db 8,10,1,0,0,0,35
+ .dw 50000,55,55,0
+nstathero2:
+ .db 5,7,1,0,5,5,20
+ .dw 50000,40,40,0
+nstathero3:
+ .db 5,7,1,0,5,5,20
+ .dw 50000,40,40,0
+;|lit1|lit2|fire1|fire2|blizzard|quake|omega|
+;#=known spell      0=unknown spell
+nMagic2: .db 1,0,0,0,0,0,0
+;|cure1|cure2|cureall|heal|life|sleep|soft|
+;#=known spell      0=unknown spell
+nMagic3: .db 1,0,0,0,0,0,0
+nitems: .db 1,0,0,0
+;|potion|pure|tent|soft|
+nwpns: .db 0,0,0,0,0,0,0,0,0
+nmapxspot: .db 19
+nmapyspot: .db 31
+nstorypos: .db 0
+nmapstart: .dw 0
+nyourspot: .dw 0
+nchspot: .dw 0
+nairspot: .dw 0
+nchprev: .db 31
+nairprev: .db 0
+ndir: .db 3
+nchleft: .db 5
+nairleft: .db 4
+ngil: .dw 1060
+npos: .db 1
+nchx: .dw 1278
+nairx: .dw 3
+nbuffer: .dw 0,0,0
+;==========================
+enemypicture: .dw 0
+Temp: .db 0,0
+xax: .db 0
+yax: .db 0
+xstart: .db 0
+ystart: .db 0
+xaxz: .db 0
+yaxz: .db 0
+xend: .db 0
+yend: .db 0
+enemytot: .db 0
+bosscells: .db 0
+enemyshield: .db 0
+enemystr: .db 0
+enemyagl: .db 0
+enemyhp1: .db 0,0
+enemyhp2: .db 0,0
+enemyhp3: .db 0,0
+enemyhp4: .db 0,0
+SavedFlag: .db 1
+;==========TEXT============
+;===Max 22 Char per line===
+;==========================
+;hurt: .db "-",0
+;Mp: .db "Mp: ",0
+;Hp: .db "Hp: ",0
+;Lvl: .db "Lvl ",0
+;Str: .db "STR: ",0
+;Gtext: .db "G: ",0
+;expshw: .db "EXP: ",0
+;agl: .db "AGL: ",0
+;def: .db "DEF: ",0
+;weapon: .db "WEAPON:",0
+;Vtext1: .db "Victory!",0
+;Vtext2: .db "Gained",0
+;Vtext3: .db " EXP",0
+;Vtext4: .db " Gil",0
+;Vtext5: .db "Items",0
+;None: .db "NONE",0
+;Space: .db " ",0
+;Divider: .db "/",0
+;;chest1: .db "Myst learned Fire 1",0
+;Saved: .db "Game Saved",0
+;Saving: .db "Saving...",0
+;Loaded: .db "Game Loaded",0
+;Loading: .db "Loading...",0
+;Missed: .db "Miss!"
+;Hero1: .db " Zeal",0
+;Hero2: .db " Myst",0
+;Hero3: .db " Rydia",0
+Intro1: .db "...and their journey",0
+Intro2: .db "   is just begining.",0
+Intro4: .db "Zeal: Just great",0
+Intro5: .db "   shipwrecked! Wait",0
+Intro6: .db "   whats that?",0
+Intro7: .db "Zeal: Maybe we can find",0
+Intro8: .db "   help there.",0
+;guard1: .db "Guard: How did things get",0
+;guard2: .db "   so bad over night?",0
+;Gtext1: .db "Garland: Prepare to meet",0
+;Gtext2: .db "   your demise",0
+;GarlandText:	.db "Garland casts Heal",0
+;runText:	.db "Run Away!",0
+;noruntext:	.db "Wait this is a Boss",0
+Atext1:	.db "King Talon: Zeal, Myst, and",0
+	.db "   Rydia, you have all been",0
+	.db "   loyal to the end. But",0
+	.db "   you must save yourself.",0
+	.db "   Its our only chance...",0
+	.db "Zeal: I will not leave",0
+	.db "   you here to die.",0
+	.db "King Talon: You must.",0
+	.db "   Just go in search of the",0
+	.db "   legendary sword and...",0
+	.db "Myst: The legendary sword?",0
+	.db "Rydia: Are you talking",0
+	.db "   about Excalibur?",0
+	.db "King Talon: No doubt you",0
+	.db "   have heard the stories",0
+	.db "   of Excalibur.",0
+	.db "Myst: Yeah, but those are",0
+	.db "   just myths...",0
+	.db "King Talon: No in times",0
+	.db "   long ago...",0
+Btext:	.db "a great terror had been",0
+	.db "unleased... a corrupt king,",0
+	.db "Garland and the",0
+	.db "maleficent sorceress",0
+	.db "Morgana. Together they",0
+	.db "brought forth",0
+	.db "creatures from the",0
+	.db "depths and began their",0
+	.db "campaign of destruction.",0
+Ctext:	.db "In a last desperation",0
+	.db "effort, the 4 Ancient",0
+	.db "Mystics channeled their",0
+	.db "powers into the ultimate",0
+	.db "weapon, Excalibur.",0
+Dtext:	.db "The Ancients had chosen",0
+	.db "Thaloden, the King of",0
+	.db "Corneous, to wield the",0
+	.db "sword. With the backing of",0
+	.db "the Ancients, Thaloden",0
+	.db "easily defeated his foes.",0
+	.db "The Ancients had poured",0
+	.db "the last bits of their",0
+	.db "power into Excalibur.",0
+	.db "When they wished to have",0
+	.db "their powers returned",0
+	.db "Thaloden destroyed the",0
+	.db "Ancients and had the",0
+	.db "practices of magic",0
+	.db "forbidden. Upon",0
+	.db "Thalodens death the",0
+	.db "kingdom of Corneous was",0
+	.db "destroyed,the great sword",0
+	.db "was lost, and the tales of",0
+	.db "the past became just",0
+	.db "legend. With the",0
+	.db "restrictions on",0
+	.db "magic its practices had",0
+	.db "almost been lost forever.",0
+Etext:	.db "Now Garland and Morgana",0
+	.db "have escaped their magical",0
+	.db "enclosure. They wish to",0
+	.db "spread their evil, and I",0
+	.db "fear to destory the last",0
+	.db "remains of the magic",0
+	.db "world. You must search for",0
+	.db "Excalibur and vanquish",0
+	.db "them once and for all.",0
+Wtext1:; .db "Rydia: What could have",0
+;	.db "   done all of this!",0
+;	.db "Zeal: Just keep running!",0
+	.db "Myst: Where will we go?",0
+	.db "Zeal: I dont know yet.",0
+;Ftext: .db "After many years the",0
+;	.db "young warriors who first",0
+;	.db "set out on their misson",0
+;	.db "to rid the world of the",0
+;	.db "evil which ravaged their",0
+;	.db "homeland finally return...",0
+;	.db "as Heros!",0
+;	.db 0
+;	.db 0
+;	.db "Having defeated Garland",0
+;	.db "the balance of power soon",0
+;	.db "returns to the side of",0
+;	.db "good, the earth settles",0
+;	.db "and order is once again",0
+;	.db "restored to the world!",0
+;broke: .db "Ship is broken",0
+;nomagictxt: .db "Zeal cant use magic",0
+;itembutton1: .db "Potion",0
+;itembutton2: .db "Elixer",0
+;itembutton3: .db "Tent",0
+;itembutton4: .db "Life",0
+;button1: .db "FIGHT",0
+;button2: .db "MAGIC",0
+;button3: .db "ITEMS",0
+;button4: .db "RUN",0
+;zbutton1: .db "STATUS",0
+;zbutton4: .db "EQUIP",0
+;bmbutton1: .db "Lit 1",0
+;bmbutton3: .db "Fire 1",0
+;bmbutton2: .db "Lit 2",0
+;bmbutton4: .db "Fire 2",0
+;bmbutton5: .db "Blizz",0
+;bmbutton6: .db "Quake",0
+;bmbutton7: .db "Omega",0
+;wmbutton1: .db "Cure1",0
+;wmbutton2: .db "Cure2",0
+;wmbutton3: .db "Life",0
+;wmbutton4: .db "Heal",0
+;wmbutton5: .db "CureAll",0
+;wmbutton6: .db "HealAll",0
+;wmbutton7: .db 0,0
+;wbutton1: .db "Wand",0
+;wbutton2: .db "M.Staff",0
+;wbutton3: .db "S.SWord",0
+;wbutton4: .db "L.SWord",0
+;wbutton5: .db "T.Hammr",0
+;wbutton6: .db "MasMune",0
+;wbutton7: .db "Excalib",0
+;Hmtext: .db "T.Hammer? 500G!",0
+;mstext: .db "Masmune? 1200G!",0
+;itext1: .db "Stay? Only 125G!",0
+;ibutton1: .db "YES",0,"NO",0
+;map headers
+masmunecave: .db "Masmune Cave",0
+map: .db "World Map   ",0
+dungeon1: .db "West Cave   ",0
+dungeon2: .db "Morgana Lair",0
+castle1: .db " Corneous   ",0
+castle2: .db "Validus     ",0
+city1: .db "Corneous    ",0
+city2: .db "Aeolian     ",0
+mapgate1: .db "Gate Cave   ",0
+legendcave: .db "Legend Cave ",0
+savedfile: .db "ff save file",0
+omegacastle: .db "omega castle",0
+lightcave: .db "light cave  ",0
+lightcity: .db "light city  ",0
+mapheaders:
+ .dw map,0,0,castle1,dungeon1,0,city1,city2,castle2
+ .dw dungeon2,0,mapgate1,masmunecave,0,legendcave
+ .dw omegacastle,lightcity,lightcave
+;=========errors===========
+memtext: .db "Not enough space in RAM",0
+	.db "Bytes Needed:",0
+;broke: .db "Ship is broken",0
+nomagictxt: .db "Zeal cant use magic",0
+TentText:	.db "Cannot use Tent in battle!",0
+MissingText:
+	.db "ERROR:",0
+	.db "Could not locate map file!",0
+noruntext:	.db "Wait this is a Boss",0
+nequip:	.db "Cannot Equip!",0
+;======text box stuff======
+blank:
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+blank2:
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+toplft:
+ .db %00111111
+ .db %01000000
+ .db %10011111
+ .db %10100000
+ .db %10100000
+ .db %10100000
+ .db %10100000
+ .db %10100000
+toprt:
+ .db %11111100
+ .db %00000010
+ .db %11111001
+ .db %00000101
+ .db %00000101
+ .db %00000101
+ .db %00000101
+ .db %00000101
+btmlft:
+ .db %10100000
+ .db %10100000
+ .db %10100000
+ .db %10100000
+ .db %10100000
+ .db %10011111
+ .db %01000000
+ .db %00111111
+btmrt:
+ .db %00000101
+ .db %00000101
+ .db %00000101
+ .db %00000101
+ .db %00000101
+ .db %11111001
+ .db %00000010
+ .db %11111100
+top:
+ .db %11111111
+ .db %00000000
+ .db %11111111
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+rt:
+ .db %00000101
+ .db %00000101
+ .db %00000101
+ .db %00000101
+ .db %00000101
+ .db %00000101
+ .db %00000101
+ .db %00000101
+lft:
+ .db %10100000
+ .db %10100000
+ .db %10100000
+ .db %10100000
+ .db %10100000
+ .db %10100000
+ .db %10100000
+ .db %10100000
+btm:
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %00000000
+ .db %11111111
+ .db %00000000
+ .db %11111111
+
+ffstart: #include "ffstart.asm"
+continue: #include "continue.asm"
+newgame: #include "newgame.asm"
+;Fighter: #include "fighter.asm"
+;BlMage: #include "BlMage.asm"
+;WhtMage: #include "WhtMage.asm"
+screen1:  #include "a1.asm"
+screen2: #include "a2.asm"
+screen3: #include "a3.asm"
+
+.end
+.END

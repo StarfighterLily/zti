@@ -1,0 +1,13 @@
+[package]
+name = "zti"
+description = "zTI: a TI-83+/84+ emulator with a built-in MCP server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zti-core = { path = "../zti-core" }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+postcard = { version = "1", features = ["use-std"] }

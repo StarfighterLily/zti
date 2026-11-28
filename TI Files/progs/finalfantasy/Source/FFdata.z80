@@ -1,0 +1,39 @@
+ .db "ff save file"
+;========Var Saves========
+nstathero1:
+ .db 8,10,1,0,0,0,35
+ .dw 0,45,45,0
+nstathero2:
+ .db 5,7,1,0,5,5,20
+ .dw 0,30,30,0
+nstathero3:
+ .db 5,7,1,0,5,5,20
+ .dw 0,30,30,0
+;|lit1|lit2|fire1|fire2|blizzard|quake|omega|
+;#=known spell      0=unknown spell
+nMagic2: .db 1,0,0,0,0,0,0
+;|cure1|cure2|cureall|heal|life|sleep|soft|
+;#=known spell      0=unknown spell
+nMagic3: .db 1,0,0,0,0,0,0
+nitems: .db 1,0,0,0
+;|potion|pure|tent|soft|
+nwpns: .db 0,0,0,0,0,0,0
+nmapxspot: .db 19
+nmapyspot: .db 31
+nstorypos: .db 0
+nmapstart: .dw 0
+nyourspot: .dw 0
+nchspot: .dw 0
+nairspot: .dw 0
+nchprev: .db 31
+nairprev: .db 0
+ndir: .db 3
+nchleft: .db 5
+nairleft: .db 4
+ngil: .dw 60
+npos: .db 1
+nchx: .dw 1274
+nairx: .dw 0
+buffer: .dw 0,0,0
+.end
+END

@@ -1,0 +1,1 @@
+These are some midis I listened to while coding, I thought I might share them. Some are better then others. They will probably bore the hell outta you since it aren't MP3's....*sigh* the old days :).

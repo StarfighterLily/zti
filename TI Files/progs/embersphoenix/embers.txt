@@ -1,0 +1,64 @@
+Embers:Phoenix v1.1
+7/23/2012
+by squidgetx
+2012 Omnimaga Contest: AI
+Axe Parser 1.1.2
+Turn on WordWrap
+
+
+[ introduction ]
+
+The year is 3042.
+
+The human population has dwindled down to just under 3 billion people. The Earth is dying, but mankind still clings desperately to life. However, one lab has come close to unconvering the secret of immortal life. Is this what the Earth needs?
+
+[ installation ]
+
+Send everything in the folder labeled "Archive" to the Archive of your calculator. This includes the Embers.8xk flash application and various appvars. The game total size is approximately 45kb. Embers:Phoenix can be installed to any model in the TI-83+ family, so TI83+ BE/SE and TI84+BE/SE should all work.
+
+[ starting the game ]
+
+Run the Embers app from the APPS menu like any old app. You must have at least 5kb of RAM free and all appvars in Archive. Embers:Phoenix will inform you if these conditions are not met and quit otherwise
+
+[ controls ]
+
+Arrows-move left/right/up/down. The game engine also supports 8 directions, so feel free to mash a little.
+2nd- Gameboystyle A button. Use your sword, advance text, make selections, interact with NPCs
+ALPHA- Gameboystyle B button. Fire arrows and quit menus
+MODE- Call up the main menu, where you can look at your items, save, or quit the game.
+CLEAR- Quit menus. ALPHA does the same thing but some people prefer using CLEAR, so whatever.
+
+[[ gameplay ]]
+
+[ items ]
+
+There are a total of 15 items in the game, divided into 3 types: quest items, equippable items, and disposable items. You can view/use/equip items in the Item menu after pressing Mode. Press 2nd to use/equip an item. Remember that weapons must be equipped before you can use them! Items can be obtained from ingame characters but also picked up off the ground.
+
+[ tile types ]
+
+Switches, conveyor belts, doors, pits and chasms, breakable tiles, solid tiles, walkable tiles, treasure chests...the tile types are myriad. Don't be afraid to experiment with strange looking tiles! Note that all beds in the game will heal you to full health.
+
+[ enemies ]
+
+There are a few enemies. I won't discuss their behaviors here because that would take the fun out of the game, wouldn't it?
+
+
+[[ misc ]]
+
+[ disclaimers ]
+
+The save function works zelda style. If you save, you'll start at the last warp point you were at. Also note that if for whatever reason the game crashes while you're playing, any progress you made during that session of gameplay will be lost. I coded it this way because it saves wear and tear on the flash chip (archive once per game play, not once per save) I also believe that in no way should the game crash unless the player purposely attempts to exploit any errors in maps or engine. However, I still advise backing up anything particularly important on your calculator before playing, as should apply for any flash/assembly program.
+
+[ gameplay tips ]
+
+A lot of beta testers complained that it's difficult to move into doors because of the exact pixel-aligning required. I coded the movement engine such that it can handle 8 directions, but also so that it doesn't ignore one direction of movement if the other is blocked. So what am I saying? Play with your thumb more squarely over the keypad and button-mash a little and you'll find that navigating should be perfectly easy
+
+You can "swing" your sword by rotating your character with the arrow keys with your sword out.
+
+[ credits/legal ]
+Thanks to
+Quigibo for making Axe Parser
+Omnimaga for hosting
+Runer112 for Z-Address assembly code
+
+You can use the source for whatever you'd like, though I would like to be credited. The source can be found in the folder labeled Source. 
