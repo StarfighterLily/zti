@@ -9,9 +9,11 @@ pub mod keypad;
 pub mod lcd;
 pub mod memory;
 pub mod model;
+pub mod screen;
+pub mod script;
 pub mod vars;
 pub mod z80;
 
-pub use calc::{Calc, IoAccess, MemAccess, MemWatch, StopReason, MASTER_HZ};
+pub use calc::{Calc, IoAccess, MemAccess, MemWatch, RestoreError, RestoreScope, StopReason, MASTER_HZ};
 pub use keypad::Key;
 pub use model::Model;

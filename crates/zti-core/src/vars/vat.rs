@@ -146,8 +146,9 @@ pub fn is_editing(calc: &Calc) -> bool {
     let cursor = ram_word(calc, addr::EDIT_CURSOR);
     let tail = ram_word(calc, addr::EDIT_TAIL);
     let btm = ram_word(calc, addr::EDIT_BTM);
-    // The FP stack is parked above OPS, and the edit buffer spans what would be free.
-    fps == ops.wrapping_add(1) && top >= addr::USER_MEM && top <= cursor && cursor <= tail && tail == btm
+    // The FP stack is parked above OPS, and the edit buffer spans what would be free. Text to
+    // the right of the cursor sits between tail and btm.
+    fps == ops.wrapping_add(1) && top >= addr::USER_MEM && top <= cursor && cursor <= tail && tail <= btm
 }
 
 fn pointers(calc: &Calc) -> Result<(u16, u16), VatError> {

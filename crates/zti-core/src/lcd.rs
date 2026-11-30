@@ -55,6 +55,10 @@ impl Lcd {
         *self = Self::new();
     }
 
+    pub(crate) fn is_consistent(&self) -> bool {
+        self.ram.len() == RAM_WIDTH * LCD_HEIGHT
+    }
+
     fn word_bits(&self) -> usize {
         if self.word8 { 8 } else { 6 }
     }

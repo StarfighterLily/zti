@@ -1,14 +1,16 @@
 //! Minimal egui frontend: LCD, clickable keypad, keyboard mapping, debugger panel.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eframe::egui::{self, Color32, ColorImage, Key as EKey, RichText, TextureHandle, TextureOptions, Vec2};
 use zti_core::keypad::keys_for_char;
 use zti_core::lcd::{LCD_HEIGHT, LCD_WIDTH};
 use zti_core::{Calc, Key};
 
-use crate::session::Session;
+use crate::ops;
+use crate::session::{Session, Slot};
 
 const LCD_OFF: [f32; 3] = [0.78, 0.82, 0.72];
 const LCD_ON: [f32; 3] = [0.10, 0.13, 0.12];
@@ -58,7 +60,7 @@ const PAD: &[&[Option<(&str, Key)>]] = &[
 ];
 
 pub struct App {
-    session: Option<Session>,
+    slot: Slot,
     lcd_tex: Option<TextureHandle>,
     last_seq: u64,
     held_kbd: HashSet<Key>,
@@ -71,10 +73,10 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, session: Option<Session>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, slot: Slot) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         Self {
-            session,
+            slot,
             lcd_tex: None,
             last_seq: u64::MAX,
             held_kbd: HashSet::new(),
@@ -91,21 +93,60 @@ impl App {
         match Calc::from_rom(data) {
             Ok(calc) => {
                 self.status = format!("Loaded {} ({})", path.display(), calc.model());
-                self.session = Some(Session::new(calc, Some(path)));
+                self.slot.open(calc, Some(path));
                 self.last_seq = u64::MAX;
+                self.applied.clear();
             }
             Err(e) => self.status = format!("{}: {e}", path.display()),
         }
     }
 
+    fn session(&self) -> Option<Arc<Session>> {
+        self.slot.get()
+    }
+
+    /// A file was dropped on the window: a variable/application, a savestate, or a ROM.
+    fn open_file(&mut self, path: PathBuf, data: Vec<u8>) {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if ops::is_ti_file(&data) {
+            self.send_file(&path, &data);
+        } else if ext == "zts" {
+            let Some(s) = self.session() else {
+                self.status = "Load a ROM before loading a state".into();
+                return;
+            };
+            let r = s.lock().load_state(&data);
+            self.status = match r {
+                Ok(()) => format!("State loaded from {}", path.display()),
+                Err(e) => format!("{}: {e:#}", path.display()),
+            };
+        } else {
+            self.load_rom(path, data);
+        }
+    }
+
+    fn send_file(&mut self, path: &Path, data: &[u8]) {
+        let Some(s) = self.session() else {
+            self.status = "Load a ROM before sending files".into();
+            return;
+        };
+        let mut s = s.lock();
+        let r = ops::send_file(&mut s.calc, data, &Default::default());
+        s.time_changed();
+        self.status = match r {
+            Ok(sent) => sent.iter().map(|r| r.to_string()).collect::<Vec<_>>().join("; "),
+            Err(e) => format!("{}: {e:#}", path.display()),
+        };
+    }
+
     fn state_path(&self) -> Option<PathBuf> {
-        let s = self.session.as_ref()?;
+        let s = self.session()?;
         let rom = s.lock().rom_path.clone()?;
         Some(rom.with_extension("zts"))
     }
 
     fn save_state(&mut self) {
-        let (Some(s), Some(path)) = (self.session.as_ref(), self.state_path()) else { return };
+        let (Some(s), Some(path)) = (self.session(), self.state_path()) else { return };
         let r = s.lock().save_state().and_then(|d| Ok(std::fs::write(&path, d)?));
         self.status = match r {
             Ok(()) => format!("State saved to {}", path.display()),
@@ -114,7 +155,7 @@ impl App {
     }
 
     fn load_state(&mut self) {
-        let (Some(s), Some(path)) = (self.session.as_ref(), self.state_path()) else { return };
+        let (Some(s), Some(path)) = (self.session(), self.state_path()) else { return };
         let r = std::fs::read(&path).map_err(anyhow::Error::from).and_then(|d| s.lock().load_state(&d));
         self.status = match r {
             Ok(()) => format!("State loaded from {}", path.display()),
@@ -129,7 +170,7 @@ impl App {
         for f in dropped {
             let path = f.path().to_path_buf();
             match f.bytes() {
-                Ok(data) => self.load_rom(path, data),
+                Ok(data) => self.open_file(path, data.to_vec()),
                 Err(e) => self.status = format!("{}: {e}", path.display()),
             }
         }
@@ -157,7 +198,7 @@ impl App {
                             EKey::F6 => self.save_state(),
                             EKey::F7 => self.load_state(),
                             EKey::F8 => {
-                                if let Some(s) = &self.session {
+                                if let Some(s) = self.session() {
                                     let mut s = s.lock();
                                     s.running = !s.running;
                                     s.stop = None;
@@ -188,7 +229,7 @@ impl App {
                 self.held_kbd.remove(&k);
             }
         }
-        if let Some(s) = &self.session {
+        if let Some(s) = self.session() {
             let mut s = s.lock();
             if !taps.is_empty() {
                 s.tap(taps);
@@ -197,7 +238,7 @@ impl App {
     }
 
     fn apply_keys(&mut self) {
-        let Some(s) = &self.session else { return };
+        let Some(s) = self.session() else { return };
         let want: HashSet<Key> = self.held_kbd.union(&self.held_pad).copied().collect();
         if want == self.applied {
             return;
@@ -213,7 +254,7 @@ impl App {
     }
 
     fn update_texture(&mut self, ctx: &egui::Context) {
-        let Some(s) = &self.session else { return };
+        let Some(s) = self.session() else { return };
         let s = s.lock();
         if s.frame_seq == self.last_seq && self.lcd_tex.is_some() {
             return;
@@ -264,7 +305,7 @@ impl App {
     }
 
     fn debugger(&mut self, ui: &mut egui::Ui) {
-        let Some(sess) = &self.session else { return };
+        let Some(sess) = self.session() else { return };
         let mut s = sess.lock();
         ui.horizontal(|ui| {
             if ui.button(if s.running { "⏸ Pause" } else { "▶ Run" }).clicked() {
@@ -352,7 +393,7 @@ impl eframe::App for App {
                     }
                 });
                 ui.menu_button("Emulation", |ui| {
-                    if let Some(s) = &self.session {
+                    if let Some(s) = self.session() {
                         let mut s = s.lock();
                         let label = if s.running { "Pause (F8)" } else { "Resume (F8)" };
                         if ui.button(label).clicked() {
@@ -382,7 +423,7 @@ impl eframe::App for App {
 
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
-                if let Some(s) = &self.session {
+                if let Some(s) = self.session() {
                     let s = s.lock();
                     ui.label(format!(
                         "{}  |  {:.0}%{}",
@@ -395,14 +436,14 @@ impl eframe::App for App {
             });
         });
 
-        if self.show_debugger && self.session.is_some() {
+        if self.show_debugger && self.session().is_some() {
             egui::Panel::right("debugger").default_size(330.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.debugger(ui));
             });
         }
 
         egui::CentralPanel::default().show(ui, |ui| {
-            if self.session.is_none() {
+            if self.session().is_none() {
                 ui.centered_and_justified(|ui| {
                     ui.heading("Drop a TI-83+/84+ ROM image here\n(or pass its path on the command line)");
                 });
@@ -426,7 +467,7 @@ impl eframe::App for App {
     }
 }
 
-pub fn run(session: Option<Session>) -> anyhow::Result<()> {
+pub fn run(slot: Slot) -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("zTI")
@@ -434,6 +475,6 @@ pub fn run(session: Option<Session>) -> anyhow::Result<()> {
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native("zTI", options, Box::new(move |cc| Ok(Box::new(App::new(cc, session)))))
+    eframe::run_native("zTI", options, Box::new(move |cc| Ok(Box::new(App::new(cc, slot)))))
         .map_err(|e| anyhow::anyhow!("{e}"))
 }

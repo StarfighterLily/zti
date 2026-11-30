@@ -1,6 +1,6 @@
 # zTI
 
-A TI-83 Plus / TI-84 Plus family emulator in Rust, with a built-in MCP server (planned).
+A TI-83 Plus / TI-84 Plus family emulator in Rust, with a built-in MCP server.
 See [docs/zti.md](docs/zti.md) for the project vision.
 
 ## Status
@@ -13,7 +13,9 @@ See [docs/zti.md](docs/zti.md) for the project vision.
 | Peripherals | T6A04 LCD (6/8-bit, all counter modes, Z-scroll), keypad matrix + ON key, interrupt controller, hardware timers, SE crystal timers, CPU speed switching, 84+ clock; USB stubbed as "no cable" |
 | Boot | TI-83+ OS 1.03-1.16, 83+SE, 84+SE OS 2.41/2.55 boot to the home screen and compute |
 | Variables | `.8x*` parse/write; variables can be sent to a booted TI-83+, 83+SE or 84+SE (the OS creates them via its own bcalls), listed from the VAT, archived, deleted. Programs sent this way run, and the OS garbage-collects the archive normally. The transfer machinery closes the home-screen edit session first (all free RAM lives inside it while a command line is being edited — see `vat::is_editing`) |
-| GUI | LCD with grayscale averaging, clickable keypad, keyboard mapping, debugger panel (registers, banks, disassembly, step / step-over), savestates, drag-and-drop ROM loading |
+| GUI | LCD with grayscale averaging, clickable keypad, keyboard mapping, debugger panel (registers, banks, disassembly, step / step-over), savestates, drag-and-drop of ROMs, `.8x*` variable/app files and savestates |
+| MCP server | `zti mcp`: screen text and images, keys, home-screen commands, variables, memory, debugging, snapshots and program tests over stdio; optionally sharing the GUI's calculator |
+| Program tests | `zti test`: scripted pass/fail checks of TI-BASIC and assembly programs |
 | Headless | `zti headless` runs a ROM, presses keys, prints the screen as text; instruction trace and profiler for debugging |
 
 **Known issues:**
@@ -40,6 +42,8 @@ On this development machine (no MSVC Build Tools), use the GNU toolchain: `cargo
 
 ```sh
 zti path/to/rom.rom                 # GUI (or drop a ROM onto the window)
+zti mcp path/to/rom.rom             # MCP server on stdin/stdout (add --gui for a window too)
+zti test rom.rom tests.json         # run program tests; exit status 1 if any fails
 zti info path/to/rom.rom            # identify a ROM
 zti headless rom.rom --keys "on clear 2 add 2 enter"   # run without a window and print the LCD
 zti headless rom.rom --trace 200    # print the first 200 instructions
@@ -61,15 +65,61 @@ The calculator starts powered off, as real hardware does: press ON (F12 or the o
 
 F6 save state, F7 load state (stored next to the ROM as `.zts`), F8 pause/resume.
 
+### MCP server
+
+Register it with an MCP client, e.g. `claude mcp add zti -- /path/to/zti mcp /path/to/rom.rom`. The ROM argument is
+optional; a client can also call `load_rom`.
+
+Without `--gui` the calculator only advances while a tool is advancing it, so a given sequence of calls always gives the
+same result. With `--gui` it also runs in real time in a window, and you and the client operate the same machine.
+
+| Purpose | Tools |
+|---|---|
+| Calculator | `status` `load_rom` `reset` `screen` `press_keys` `type_text` `run` `run_command` `run_program` `set_running` |
+| Variables | `list_vars` `read_var` `send_file` `create_program` `delete_var` `set_archived` `export_var` `list_apps` |
+| Debugging | `registers` `disassemble` `read_memory` `write_memory` `debug_points` `step` |
+| State | `snapshot_save` `snapshot_restore` (everything, RAM only or flash only) `snapshot_list` `save_state` `load_state` |
+| Testing | `run_test` |
+
+Guard rails: keys are refused while the calculator is busy, and memory writes are limited to scratch RAM, unless the
+call sets `force`; flash is never written directly. Variables can only be changed from the home screen, and files are
+only overwritten on request. Before any tool that changes the calculator directly, the previous state is kept as the
+snapshot `auto`.
+
+The screen is read by matching pixels against the large font found in the ROM, so it works in menus, editors, MathPrint
+and programs alike. Small-font text and graphics are not recognised; use `screen` with `format: image` for those.
+
+### Program tests
+
+`zti test` and the `run_test` tool take the same description: a test object, or (for `zti test`) an array of them. Every
+test runs on its own copy of the calculator (for `zti test`, a freshly booted one).
+
+```json
+{
+  "name": "factorial",
+  "files": ["helper.8xp"],
+  "programs": [{ "name": "FACT", "source": "Input \"N?\",N\n1->F\nFor(I,1,N)\nF*I->F\nEnd\nDisp F" }],
+  "steps": [{ "program": "FACT" }, { "type": "6\n" }, { "settle_ms": 3000 }],
+  "expect": { "vars": { "F": 720, "Z": null }, "screen_contains": ["720"], "idle": true }
+}
+```
+
+Steps: `run` (home-screen command), `program`, `keys`, `type`, `wait_ms`, `settle_ms` (wait until the calculator wants
+input) and `expect` (check midway). Expectations: `vars` (null = must not exist), `ans`, `screen_contains`,
+`screen_lines`, `error` (a TI-OS error name; otherwise there must be none), `idle` and `memory` (hexadecimal).
+
 ## Layout
 
 - `crates/zti-core`: the emulation library. Deterministic, no I/O; `Calc` is `Clone` + serde-serialisable.
   - `z80/`: CPU core and disassembler
   - `memory.rs`: banking and the flash command state machine
+  - `script.rs`, `screen.rs`: booting, key presses, home-screen commands; reading text off the LCD
+  - `vars/`: file formats, tokens, the VAT, sending variables and apps
   - `lcd.rs`, `keypad.rs`, `calc.rs`: peripherals, ports, interrupts, scheduler
   - `model.rs`: model definitions and ROM detection
 - `crates/zti`: the `zti` binary (CLI, headless runner, egui GUI). `session.rs` runs emulation on its own
-  thread behind a lock, so the GUI and the future MCP server can share one machine.
+  thread behind a lock, so the GUI and the MCP server (`mcp.rs`) can share one machine. `ops.rs` has the operations
+  both use; `testrun.rs` is the program-test runner.
 
 ## Testing
 
@@ -82,13 +132,11 @@ The ROM boot tests look in `$ZTI_ROM_DIR`, falling back to `TI Files/OSs`. ROM i
 
 ## Roadmap
 
-1. **Variables & files**: parse `.8xp/.8xg/.8xv/.8xl/.8xk/.8xu`; inject variables into RAM/archive (drag-and-drop), export
-   variables; decode TI-BASIC tokens, lists, matrices and strings.
-2. **MCP server** (`zti mcp`): screen text/ASCII, LCD image, registers, variables, guarded key injection and memory
-   writes, and "load program → run keys → capture result → pass/fail diff" test workflows.
+Done: variables and files (1), MCP server and program tests (2).
+
 3. **Link port**: bit-level link emulation, TI link protocol (silent send/receive), link over TCP with latency/jitter
    simulation and a line/packet inspector.
-4. **Snapshots**: separate RAM / Flash snapshots and rollback; rewind; deterministic input and link recording/replay.
+4. **Snapshots**: RAM / flash snapshots in the GUI (the core and MCP server have them); rewind; deterministic input and link recording/replay.
 5. **Debugger**: bank-aware breakpoints and symbols, memory views, I/O and memory watchpoints in the UI (the core
    already supports them), cycle stepping, TI-OS symbol tables.
 6. **ROM bootstrapping**: `.8xu` inspection/validation and ROM synthesis for users without a dump; dumping diagnostics.

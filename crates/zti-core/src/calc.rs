@@ -502,6 +502,30 @@ pub enum StopReason {
     MemWatch(MemAccess),
 }
 
+/// Which part of a snapshot to restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreScope {
+    All,
+    /// RAM, CPU and peripherals; flash is kept.
+    Ram,
+    /// Flash only.
+    Flash,
+}
+
+/// A snapshot belongs to a different calculator model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestoreError {
+    pub have: Model,
+    pub snapshot: Model,
+}
+
+impl std::fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the snapshot is of a {}, but this is a {}", self.snapshot, self.have)
+    }
+}
+impl std::error::Error for RestoreError {}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Calc {
     pub cpu: Z80,
@@ -550,6 +574,41 @@ impl Calc {
         self.hw.reset();
         // The CPU begins executing the boot ROM at a model-specific address.
         self.cpu.pc = self.hw.model.reset_pc();
+    }
+
+    /// Return to `snapshot`, keeping breakpoints and watchpoints. The scope can be limited to
+    /// flash (OS, apps, archive) or to everything else (RAM, CPU, peripherals).
+    ///
+    /// With a limited scope the variable table (in RAM) and the archive (in flash) can end up
+    /// disagreeing if archived variables changed since the snapshot.
+    pub fn restore(&mut self, snapshot: &Calc, scope: RestoreScope) -> Result<(), RestoreError> {
+        if snapshot.model() != self.model() {
+            return Err(RestoreError { have: self.model(), snapshot: snapshot.model() });
+        }
+        if scope == RestoreScope::Flash {
+            self.hw.mem.flash = snapshot.hw.mem.flash.clone();
+            return Ok(());
+        }
+        let mut new = snapshot.clone();
+        new.breakpoints = std::mem::take(&mut self.breakpoints);
+        new.hw.io_watch = std::mem::take(&mut self.hw.io_watch);
+        new.hw.mem_watch = std::mem::take(&mut self.hw.mem_watch);
+        if scope == RestoreScope::Ram {
+            new.hw.mem.flash = std::mem::take(&mut self.hw.mem.flash);
+        }
+        *self = new;
+        Ok(())
+    }
+
+    /// Check that a deserialised machine is internally consistent (buffer sizes match the model).
+    pub fn is_consistent(&self) -> bool {
+        let m = self.hw.model;
+        let mem = &self.hw.mem;
+        mem.model == m
+            && mem.flash.len() == m.flash_size()
+            && mem.ram.len() == m.ram_size()
+            && self.hw.regs.len() == 256
+            && self.hw.lcd.is_consistent()
     }
 
     pub fn key(&mut self, key: Key, down: bool) {

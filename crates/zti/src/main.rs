@@ -5,7 +5,10 @@ use clap::{Parser, Subcommand};
 use zti_core::{Calc, Key, StopReason};
 
 mod gui;
+mod mcp;
+mod ops;
 mod session;
+mod testrun;
 
 #[derive(Parser)]
 #[command(name = "zti", version, about = "TI-83+/84+ emulator")]
@@ -20,6 +23,23 @@ struct Cli {
 enum Cmd {
     /// Identify a ROM image.
     Info { rom: PathBuf },
+    /// Serve the Model Context Protocol on stdin/stdout.
+    Mcp {
+        /// ROM image to load and boot (a client can also load one).
+        rom: Option<PathBuf>,
+        /// Also open a window on the same calculator, running in real time.
+        #[arg(long)]
+        gui: bool,
+    },
+    /// Run program tests described in a JSON file; exits with status 1 if any fails.
+    Test {
+        rom: PathBuf,
+        /// One test object or an array of them (see the README).
+        spec: PathBuf,
+        /// Print the full results as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Run without a window and print the screen.
     Headless {
         rom: PathBuf,
@@ -85,16 +105,51 @@ fn dump_regs(c: &Calc) {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let Some(cmd) = cli.cmd else {
-        let session = match cli.rom {
-            Some(rom) => Some(session::Session::new(load(&rom)?, Some(rom))),
-            None => None,
-        };
-        return gui::run(session);
+        let slot = session::Slot::new(true);
+        if let Some(rom) = cli.rom {
+            slot.open(load(&rom)?, Some(rom));
+        }
+        return gui::run(slot);
     };
     match cmd {
         Cmd::Info { rom } => {
             let c = load(&rom)?;
             println!("model: {}", c.model());
+        }
+        Cmd::Mcp { rom, gui } => {
+            let slot = session::Slot::new(gui);
+            if let Some(rom) = rom {
+                let mut calc = load(&rom)?;
+                zti_core::script::boot(&mut calc)?;
+                slot.open(calc, Some(rom));
+            }
+            let mut server = mcp::Server::new(slot.clone());
+            if gui {
+                std::thread::Builder::new().name("zti-mcp".into()).spawn(move || {
+                    if let Err(e) = server.serve(std::io::stdin().lock(), std::io::stdout()) {
+                        eprintln!("MCP connection failed: {e}");
+                    }
+                })?;
+                return gui::run(slot);
+            }
+            server.serve(std::io::stdin().lock(), std::io::stdout())?;
+        }
+        Cmd::Test { rom, spec, json } => {
+            let mut calc = load(&rom)?;
+            zti_core::script::boot(&mut calc)?;
+            let text = std::fs::read_to_string(&spec).with_context(|| format!("reading {}", spec.display()))?;
+            let dir = spec.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            let reports = testrun::run_all(&calc, &testrun::parse(&text)?, &dir);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&reports)?);
+            } else {
+                for r in &reports {
+                    print!("{r}");
+                }
+            }
+            if reports.iter().any(|r| !r.passed) {
+                std::process::exit(1);
+            }
         }
         Cmd::Headless { rom, seconds, keys, after, trace, profile, until_flash_fail, break_at } => {
             let mut c = load(&rom)?;

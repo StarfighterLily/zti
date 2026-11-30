@@ -1,8 +1,8 @@
 //! Putting variables and applications into a running calculator.
 //!
-//! Variables are created by TI-OS itself: zTI writes a tiny stub into free user RAM that installs
+//! Variables are created by TI-OS itself: zTI writes a tiny stub into scratch RAM that installs
 //! an OS error handler and makes one system call (`bcall`), runs the emulator until the stub
-//! finishes, then restores the interrupted CPU state. Using the OS's own routines keeps the VAT,
+//! finishes, then restores the scratch RAM and the interrupted CPU state. Using the OS's own routines keeps the VAT,
 //! memory pointers and archive consistent on every OS version. If any step fails (an OS error
 //! such as ERR:MEMORY, a timeout, a prompt the OS waits on), the whole calculator is rolled back
 //! to its state before the operation.
@@ -19,7 +19,7 @@
 use std::collections::BTreeSet;
 
 use super::file::{flash_type, FlashSection};
-use super::vat::{self, addr, ram_word, ram_write};
+use super::vat::{self, addr, ram_write};
 use super::{VarEntry, VarType};
 use crate::model::Model;
 use crate::z80::Z80;
@@ -78,8 +78,6 @@ pub enum TransferError {
     Os(u8),
     /// The system call did not finish in time (the OS may be waiting for a key press).
     Timeout,
-    /// Too little free RAM to run the helper stub.
-    NoRoom,
     Unsupported(VarType),
     BadData(String),
     /// No room in the flash app area.
@@ -146,7 +144,6 @@ impl std::fmt::Display for TransferError {
             TransferError::NotFound(n) => write!(f, "{n} not found"),
             TransferError::Os(c) => write!(f, "TI-OS error: ERR:{} ({c})", os_error_name(*c)),
             TransferError::Timeout => f.write_str("TI-OS did not finish the operation (it may be showing a prompt)"),
-            TransferError::NoRoom => f.write_str("not enough free RAM"),
             TransferError::Unsupported(t) => write!(f, "sending {t} variables is not supported"),
             TransferError::BadData(why) => write!(f, "invalid variable data: {why}"),
             TransferError::NoAppSpace => f.write_str("not enough free flash pages for the application"),
@@ -252,6 +249,26 @@ fn with_os<T>(
     wait_idle(calc, wait_ms)?;
     vat::list(calc).map_err(|e| TransferError::NotReady(e.to_string()))?;
     let snapshot = calc.clone();
+    // Taken for the whole operation: the key presses around `f` must not be cut short either.
+    let breakpoints = std::mem::take(&mut calc.breakpoints);
+    let io_watch = std::mem::take(&mut calc.hw.io_watch);
+    let mem_watch = std::mem::take(&mut calc.hw.mem_watch);
+    let r = with_os_unwatched(calc, f);
+    match &r {
+        Ok(_) => {
+            calc.breakpoints = breakpoints;
+            calc.hw.io_watch = io_watch;
+            calc.hw.mem_watch = mem_watch;
+        }
+        Err(_) => *calc = snapshot,
+    }
+    r
+}
+
+fn with_os_unwatched<T>(
+    calc: &mut Calc,
+    f: impl FnOnce(&mut Calc, &Z80) -> Result<T, TransferError>,
+) -> Result<T, TransferError> {
     let mut was_editing = false;
     if vat::is_editing(calc) {
         close_edit_session(calc).map_err(|_| TransferError::NotReady("cannot put the edit session away".into()))?;
@@ -259,47 +276,41 @@ fn with_os<T>(
         wait_idle(calc, 500)?;
     }
     let base = calc.cpu.clone();
-    let breakpoints = std::mem::take(&mut calc.breakpoints);
-    let io_watch = std::mem::take(&mut calc.hw.io_watch);
-    let mem_watch = std::mem::take(&mut calc.hw.mem_watch);
-    let r = f(calc, &base);
-    match &r {
-        Ok(_) => {
-            let cycles = calc.cpu.cycles;
-            calc.cpu = base;
-            calc.cpu.cycles = cycles;
-            calc.breakpoints = breakpoints;
-            calc.hw.io_watch = io_watch;
-            calc.hw.mem_watch = mem_watch;
-            if was_editing {
-                // Best effort: the operation itself already succeeded.
-                let _ = reopen_edit_session(calc);
-            }
-        }
-        Err(_) => *calc = snapshot,
+    let out = f(calc, &base)?;
+    let cycles = calc.cpu.cycles;
+    calc.cpu = base;
+    calc.cpu.cycles = cycles;
+    if was_editing {
+        // Best effort: the operation itself already succeeded.
+        let _ = reopen_edit_session(calc);
+    }
+    Ok(out)
+}
+
+/// Where the bcall stub runs: `statVars`, which only statistics commands use. (Free user RAM
+/// will not do: there may be none left once a large variable has been created.)
+const STUB: u16 = 0x8A3A;
+const STUB_LEN: u16 = 44;
+
+/// Make one system call from a stub in scratch RAM, starting from the CPU state `base`.
+fn run_bcall(calc: &mut Calc, base: &Z80, id: u16, input: Regs, budget_ms: u64) -> Result<Regs, TransferError> {
+    let saved: Vec<u8> = (0..STUB_LEN).map(|i| vat::ram_byte(calc, STUB + i)).collect();
+    let r = run_stub(calc, base, id, input, budget_ms);
+    for (i, &b) in saved.iter().enumerate() {
+        ram_write(calc, STUB + i as u16, b);
     }
     r
 }
 
-/// Make one system call from a stub in free RAM, starting from the CPU state `base`.
-///
 /// The stub must hand the bcall its input registers intact. `APP_PUSH_ERRORH` (and the
 /// `rst 28h` bcall trampoline) clobber several of them, so the stub saves `HL`, `BC` and `DE`
 /// to a scratch word each and restores them before the actual `bcall`. (`A` is preserved by
 /// `APP_PUSH_ERRORH` itself; the flags register is irrelevant on input.) `HL`/`BC`/`DE` carry
 /// the arguments for the routines that take them — most importantly `_DelVarArc`, which reads
 /// the variable's archive page from `B` (0 = RAM).
-fn run_bcall(calc: &mut Calc, base: &Z80, id: u16, input: Regs, budget_ms: u64) -> Result<Regs, TransferError> {
-    let fps = ram_word(calc, addr::FPS);
-    let ops = ram_word(calc, addr::OPS);
-    if ops < fps.saturating_add(0x200) {
-        return Err(TransferError::NoRoom);
-    }
-    // Top of the free gap, clear of the operator stack and VAT growth below it.
-    let at = ops - 0x100;
-    let expect = if at >= 0xC000 { 0 } else { 1 };
-    let slot_ok = |a: u16| calc.hw.mem.resolve(a).0 == crate::memory::Page::Ram(expect);
-    if at < 0x8000 || !slot_ok(at) || !slot_ok(at + 0x30) {
+fn run_stub(calc: &mut Calc, base: &Z80, id: u16, input: Regs, budget_ms: u64) -> Result<Regs, TransferError> {
+    let at = STUB;
+    if calc.hw.mem.resolve(at).0 != crate::memory::Page::Ram(1) {
         return Err(TransferError::NotReady("unexpected memory mapping".into()));
     }
     // Byte offsets of the control points / scratch words in the stub below.
@@ -334,6 +345,7 @@ fn run_bcall(calc: &mut Calc, base: &Z80, id: u16, input: Regs, budget_ms: u64) 
         0x00, 0x00,             // save_bc
         0x00, 0x00,             // save_de
     ];
+    debug_assert_eq!(code.len(), STUB_LEN as usize);
     for (i, &b) in code.iter().enumerate() {
         ram_write(calc, at + i as u16, b);
     }
@@ -453,10 +465,6 @@ pub fn send_var(calc: &mut Calc, v: &VarEntry, opts: &SendOptions) -> Result<(),
                 return Err(TransferError::Exists(label.clone()));
             }
             run_bcall(calc, base, bcall::DEL_VAR_ARC, found, 30_000)?;
-        }
-        // The new data grows the user area towards the stub; keep it well clear.
-        if vat::free_ram(calc).unwrap_or(0) < data.len() + 0x180 {
-            return Err(TransferError::Os(14)); // ERR:MEMORY, as the OS would report
         }
         set_op1(calc, v.var_type, &v.name);
         let created = run_bcall(calc, base, create, Regs { hl, ..Regs::default() }, 5000)?;

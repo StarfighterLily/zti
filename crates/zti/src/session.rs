@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use zti_core::lcd::{LCD_HEIGHT, LCD_WIDTH};
 use zti_core::{Calc, Key, StopReason, MASTER_HZ};
 
@@ -60,12 +60,6 @@ impl Shared {
     /// Queue key taps (press + release) to be played back in emulated time.
     pub fn tap(&mut self, keys: impl IntoIterator<Item = Key>) {
         self.taps.extend(keys);
-    }
-
-    /// True once all queued taps have been played.
-    #[allow(dead_code)] // used by scripted/MCP workflows (next milestone)
-    pub fn taps_idle(&self) -> bool {
-        self.taps.is_empty() && self.tap_down.is_none()
     }
 
     fn service_taps(&mut self) {
@@ -127,11 +121,55 @@ impl Shared {
 
     pub fn load_state(&mut self, data: &[u8]) -> Result<()> {
         let calc: Calc = postcard::from_bytes(data).context("not a valid zTI savestate")?;
-        let bps = std::mem::take(&mut self.calc.breakpoints);
-        self.calc = calc;
-        self.calc.breakpoints = bps;
-        self.refresh_frame();
+        if !calc.is_consistent() {
+            bail!("the savestate is damaged");
+        }
+        // The state may be of another model (or ROM), so this replaces the whole machine.
+        self.replace_calc(calc);
         Ok(())
+    }
+
+    /// Swap in another machine (a loaded state), keeping the debugger's breakpoints.
+    pub fn replace_calc(&mut self, calc: Calc) {
+        let old = std::mem::replace(&mut self.calc, calc);
+        self.calc.breakpoints = old.breakpoints;
+        self.calc.hw.io_watch = old.hw.io_watch;
+        self.calc.hw.mem_watch = old.hw.mem_watch;
+        self.time_changed();
+    }
+
+    /// Call after the machine was changed from outside `run_frame`.
+    pub fn time_changed(&mut self) {
+        // Emulated time may have jumped in either direction.
+        self.tap_ready_at = self.tap_ready_at.min(self.calc.hw.time);
+        if let Some((_, until)) = &mut self.tap_down {
+            *until = (*until).min(self.calc.hw.time + TAP_HOLD);
+        }
+        self.refresh_frame();
+    }
+}
+
+/// Where frontends find the current session. Loading another ROM replaces it for everyone.
+#[derive(Clone)]
+pub struct Slot {
+    current: Arc<Mutex<Option<Arc<Session>>>>,
+    /// Whether new sessions run by themselves, or only advance when driven by a frontend.
+    run: bool,
+}
+
+impl Slot {
+    pub fn new(run: bool) -> Self {
+        Self { current: Arc::new(Mutex::new(None)), run }
+    }
+
+    pub fn get(&self) -> Option<Arc<Session>> {
+        self.current.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn open(&self, calc: Calc, rom_path: Option<PathBuf>) -> Arc<Session> {
+        let s = Arc::new(Session::new(calc, rom_path, self.run));
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(s.clone());
+        s
     }
 }
 
@@ -142,8 +180,8 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(calc: Calc, rom_path: Option<PathBuf>) -> Self {
-        let shared = Arc::new(Mutex::new(Shared::new(calc, rom_path)));
+    pub fn new(calc: Calc, rom_path: Option<PathBuf>, running: bool) -> Self {
+        let shared = Arc::new(Mutex::new(Shared { running, ..Shared::new(calc, rom_path) }));
         let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let thread = {
             let shared = shared.clone();

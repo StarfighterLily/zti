@@ -32,7 +32,7 @@ fn run_bcall_trace(
     let fps = vat::ram_word(calc, addr::FPS);
     let ops = vat::ram_word(calc, addr::OPS);
     if ops < fps.saturating_add(0x200) {
-        return Err(transfer::TransferError::NoRoom);
+        return Err(transfer::TransferError::Os(14));
     }
     let at = ops - 0x100;
     let expect = if at >= 0xC000 { 0 } else { 1 };

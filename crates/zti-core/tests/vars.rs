@@ -164,6 +164,47 @@ fn exercise_vars(rom: &str) {
     assert!(c.hw.mem.ram.windows(9).any(|w| w == five), "2+3 should still evaluate");
 }
 
+/// Variables may use almost all of RAM, whether they stay there or go on to the archive.
+fn exercise_large(rom: &str) {
+    let Some(mut c) = boot(rom) else { return };
+    let free = vat::free_ram(&c).unwrap();
+    let body = vec![0x3F; free - 200];
+    let mut big = VarEntry::program(b"ZBIG", &body);
+    transfer::send_var(&mut c, &big, &SendOptions::default()).expect("send to RAM");
+    let e = vat::find(&c, VarType::PROGRAM, b"ZBIG").unwrap().unwrap();
+    assert_eq!(vat::read(&c, &e).unwrap().data, big.data);
+    let left = vat::free_ram(&c).unwrap();
+    assert!(left < 300, "{left} bytes left");
+    // With RAM full, small changes still work and too-large ones are refused by the OS.
+    let no = transfer::send_var(&mut c, &VarEntry::program(b"ZNO", &[0x3F; 500]), &SendOptions::default());
+    assert_eq!(no, Err(transfer::TransferError::Os(14)));
+    transfer::send_var(&mut c, &VarEntry::program(b"ZOK", &[0x3F; 20]), &SendOptions::default()).expect("small");
+    transfer::delete_var(&mut c, VarType::PROGRAM, b"ZOK").unwrap();
+    // Replacing it with an archived copy of the same size.
+    big.archived = true;
+    transfer::send_var(&mut c, &big, &SendOptions::default()).expect("send to archive");
+    let e = vat::find(&c, VarType::PROGRAM, b"ZBIG").unwrap().unwrap();
+    assert!(e.archived());
+    assert_eq!(vat::read(&c, &e).unwrap().data, big.data);
+    assert!(vat::free_ram(&c).unwrap() > free - 100);
+    transfer::delete_var(&mut c, VarType::PROGRAM, b"ZBIG").unwrap();
+}
+
+#[test]
+fn large_ti83p_os116() {
+    exercise_large("ti83pv116.bin");
+}
+
+#[test]
+fn large_ti83pse() {
+    exercise_large("ti83se.rom");
+}
+
+#[test]
+fn large_ti84pse_os255() {
+    exercise_large("84PSE_v255.rom");
+}
+
 /// The bcall stub used to clobber the archive-page register (`B`) across `APP_PUSH_ERRORH`,
 /// so deleting or replacing one of the boot-time L₁–L₆ stat lists raised ERR:BAD ADDRESS.
 /// Also checks that L₁ is found by its canonical name `5D 00` (the VAT stores it zero-padded).
