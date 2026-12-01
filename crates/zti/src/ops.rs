@@ -4,9 +4,11 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use zti_core::keypad::keys_for_char;
 use zti_core::lcd::{LCD_HEIGHT, LCD_WIDTH};
+use zti_core::link::host::{Host, HostError};
+use zti_core::link::monitor::Monitor;
 use zti_core::vars::file::flash_type;
 use zti_core::vars::{parse_name, tokens, transfer, vat, SendOptions, TiFile, VarEntry, VarType, VatEntry};
-use zti_core::{Calc, Key};
+use zti_core::{Calc, Key, MASTER_HZ};
 
 /// Whether `data` looks like a TI variable or flash file (as opposed to a ROM or savestate).
 pub fn is_ti_file(data: &[u8]) -> bool {
@@ -60,6 +62,66 @@ pub fn send_file(calc: &mut Calc, data: &[u8], opts: &SendOptions) -> Result<Vec
         bail!("the file contains no variables or applications");
     }
     Ok(out)
+}
+
+/// Send the variables in a file through the link port, with TI-OS's own silent-link code.
+pub fn send_file_by_link(calc: &mut Calc, data: &[u8]) -> Result<Vec<Sent>> {
+    let TiFile::Vars(f) = TiFile::parse(data)? else {
+        bail!("only variables can be sent through the link port");
+    };
+    let mut host = Host::connect(calc)?;
+    let mut out = Vec::new();
+    for v in &f.entries {
+        let r = host.send_var(v);
+        out.push(Sent {
+            name: v.display_name(),
+            kind: v.var_type.to_string(),
+            error: r.as_ref().err().map(|e| e.to_string()),
+        });
+        // After a refusal the calculator still listens; after anything else there is no point.
+        if r.is_err_and(|e| !matches!(e, HostError::Refused(_) | HostError::TooLarge)) {
+            break;
+        }
+    }
+    host.close()?;
+    Ok(out)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkLog {
+    Packets,
+    Bytes,
+    Lines,
+}
+
+/// The last `max` events of a link, oldest first. `>` is sent by this calculator.
+pub fn link_log(m: &Monitor, what: LinkLog, max: usize) -> Vec<String> {
+    let ms = |t: u64| t as f64 / (MASTER_HZ as f64 / 1000.0);
+    let dir = |outgoing| if outgoing { '>' } else { '<' };
+    let mut out: Vec<String> = match what {
+        LinkLog::Packets => m
+            .packets()
+            .rev()
+            .take(max)
+            .map(|e| format!("{:>11.3} ms {} {}", ms(e.time), dir(e.outgoing), e.packet))
+            .collect(),
+        LinkLog::Bytes => m
+            .bytes()
+            .rev()
+            .take(max)
+            .map(|e| format!("{:>11.3} ms {} {:02X}", ms(e.time), dir(e.outgoing), e.value))
+            .collect(),
+        LinkLog::Lines => {
+            let pulls = |v: u8| ["-", "tip", "ring", "both"][v as usize & 3];
+            m.line_events()
+                .rev()
+                .take(max)
+                .map(|e| format!("{:>11.3} ms  we pull {:4}  they pull {:4}", ms(e.time), pulls(e.ours), pulls(e.theirs)))
+                .collect()
+        }
+    };
+    out.reverse();
+    out
 }
 
 /// Variable types matching a user-supplied type name. `program` includes protected programs,

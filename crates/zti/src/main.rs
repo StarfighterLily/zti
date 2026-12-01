@@ -6,6 +6,7 @@ use zti_core::{Calc, Key, StopReason};
 
 mod gui;
 mod mcp;
+mod net;
 mod ops;
 mod session;
 mod testrun;
@@ -17,6 +18,38 @@ struct Cli {
     cmd: Option<Cmd>,
     /// ROM image to open in the GUI.
     rom: Option<PathBuf>,
+    #[command(flatten)]
+    link: LinkArgs,
+}
+
+#[derive(clap::Args)]
+struct LinkArgs {
+    /// Wait for another zTI to link to this address, e.g. 127.0.0.1:8383 (or 0.0.0.0:8383 to
+    /// accept connections from other computers).
+    #[arg(long, value_name = "ADDRESS", conflicts_with = "link_connect", requires = "rom")]
+    link_listen: Option<String>,
+    /// Link to a zTI that is listening.
+    #[arg(long, value_name = "ADDRESS", requires = "rom")]
+    link_connect: Option<String>,
+    /// What to exchange: whole bytes (fast), or line changes in lockstep (any protocol).
+    #[arg(long, value_enum, default_value = "bytes", requires = "link_listen")]
+    link_mode: net::Mode,
+    /// Simulated latency in milliseconds.
+    #[arg(long, value_name = "MS", default_value_t = 0.0, requires = "link_listen")]
+    link_latency: f64,
+    /// Simulated random extra delay, up to this many milliseconds.
+    #[arg(long, value_name = "MS", default_value_t = 0.0, requires = "link_listen")]
+    link_jitter: f64,
+}
+
+impl LinkArgs {
+    fn open(&self) -> Result<Option<net::NetLink>> {
+        if let Some(a) = &self.link_listen {
+            let s = net::Settings { mode: self.link_mode, latency_ms: self.link_latency, jitter_ms: self.link_jitter };
+            return net::NetLink::listen(a, s).map(Some);
+        }
+        self.link_connect.as_deref().map(net::NetLink::connect).transpose()
+    }
 }
 
 #[derive(Subcommand)]
@@ -107,7 +140,9 @@ fn main() -> Result<()> {
     let Some(cmd) = cli.cmd else {
         let slot = session::Slot::new(true);
         if let Some(rom) = cli.rom {
-            slot.open(load(&rom)?, Some(rom));
+            let session = slot.open(load(&rom)?, Some(rom));
+            let link = cli.link.open()?;
+            session.lock().set_net(link);
         }
         return gui::run(slot);
     };

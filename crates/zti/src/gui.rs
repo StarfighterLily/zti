@@ -9,6 +9,7 @@ use zti_core::keypad::keys_for_char;
 use zti_core::lcd::{LCD_HEIGHT, LCD_WIDTH};
 use zti_core::{Calc, Key};
 
+use crate::net::{Mode, NetLink, Settings, MAX_DELAY_MS, MIN_LINES_LATENCY_MS};
 use crate::ops;
 use crate::session::{Session, Slot};
 
@@ -70,6 +71,23 @@ pub struct App {
     show_debugger: bool,
     status: String,
     scale: f32,
+    link: LinkUi,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LogView {
+    Packets,
+    Bytes,
+    Lines,
+}
+
+/// State of the link windows.
+struct LinkUi {
+    show_setup: bool,
+    show_log: bool,
+    address: String,
+    settings: Settings,
+    view: LogView,
 }
 
 impl App {
@@ -86,6 +104,13 @@ impl App {
             show_debugger: false,
             status: String::new(),
             scale: 4.0,
+            link: LinkUi {
+                show_setup: false,
+                show_log: false,
+                address: "127.0.0.1:8383".into(),
+                settings: Settings::default(),
+                view: LogView::Packets,
+            },
         }
     }
 
@@ -304,6 +329,89 @@ impl App {
         });
     }
 
+    fn link_setup(&mut self, ui: &mut egui::Ui) {
+        let Some(sess) = self.session() else { return };
+        let status = sess.lock().net.as_ref().map(NetLink::status);
+        if let Some(st) = status.as_ref().filter(|s| !s.down) {
+            ui.label(&st.text);
+            if let Some(s) = st.settings {
+                ui.label(format!("Latency {} ms, jitter {} ms", s.latency_ms, s.jitter_ms));
+            }
+            if st.lost > 0 {
+                ui.label(format!("{} bytes were not taken by this calculator in time", st.lost));
+            }
+            if ui.button("Disconnect").clicked() {
+                sess.lock().set_net(None);
+            }
+            return;
+        }
+        if let Some(st) = &status {
+            ui.colored_label(Color32::YELLOW, &st.text);
+        }
+        let l = &mut self.link;
+        ui.horizontal(|ui| {
+            ui.label("Address");
+            ui.text_edit_singleline(&mut l.address);
+        });
+        ui.separator();
+        ui.label("When listening:");
+        ui.radio_value(&mut l.settings.mode, Mode::Bytes, "Bytes: fast, for TI-OS and most games");
+        ui.radio_value(&mut l.settings.mode, Mode::Lines, "Lines: lockstep, slow, for any protocol");
+        let min = if l.settings.mode == Mode::Lines { MIN_LINES_LATENCY_MS } else { 0.0 };
+        let delay = |v, min, name| egui::Slider::new(v, min..=MAX_DELAY_MS).logarithmic(true).smallest_positive(0.1).text(name);
+        ui.add(delay(&mut l.settings.latency_ms, min, "latency (ms)"));
+        ui.add(delay(&mut l.settings.jitter_ms, 0.0, "jitter (ms)"));
+        ui.separator();
+        ui.horizontal(|ui| {
+            let opened = if ui.button("Listen").on_hover_text("Use 0.0.0.0 as the address to accept other computers").clicked() {
+                Some(NetLink::listen(l.address.trim(), l.settings))
+            } else if ui.button("Connect").clicked() {
+                Some(NetLink::connect(l.address.trim()))
+            } else {
+                None
+            };
+            match opened {
+                Some(Ok(net)) => sess.lock().set_net(Some(net)),
+                Some(Err(e)) => self.status = format!("{e:#}"),
+                None => {}
+            }
+        });
+    }
+
+    fn link_log(&mut self, ui: &mut egui::Ui) {
+        let Some(sess) = self.session() else { return };
+        let mut s = sess.lock();
+        let link = &mut s.calc.hw.link;
+        let level = |pulled: u8, line: u8| if pulled & line != 0 { "low" } else { "high" };
+        ui.monospace(format!(
+            "we pull     tip {:4}  ring {:4}\nthey pull   tip {:4}  ring {:4}",
+            level(link.pulled(), 1), level(link.pulled(), 2), level(link.theirs, 1), level(link.theirs, 2)
+        ));
+        let m = &mut link.monitor;
+        ui.label(format!("{} line changes, {} bytes", m.total_lines, m.total_bytes));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.link.view, LogView::Packets, "Packets");
+            ui.selectable_value(&mut self.link.view, LogView::Bytes, "Bytes");
+            ui.selectable_value(&mut self.link.view, LogView::Lines, "Lines");
+            if ui.button("Clear").clicked() {
+                m.clear();
+            }
+        });
+        ui.separator();
+        let lines = ops::link_log(m, match self.link.view {
+            LogView::Packets => ops::LinkLog::Packets,
+            LogView::Bytes => ops::LinkLog::Bytes,
+            LogView::Lines => ops::LinkLog::Lines,
+        }, 500);
+        drop(s);
+        let height = ui.text_style_height(&egui::TextStyle::Monospace);
+        egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, height, lines.len(), |ui, rows| {
+            for line in &lines[rows] {
+                ui.add(egui::Label::new(RichText::new(line).monospace()).wrap_mode(egui::TextWrapMode::Extend));
+            }
+        });
+    }
+
     fn debugger(&mut self, ui: &mut egui::Ui) {
         let Some(sess) = self.session() else { return };
         let mut s = sess.lock();
@@ -413,6 +521,10 @@ impl eframe::App for App {
                         ui.label("No ROM loaded");
                     }
                 });
+                ui.menu_button("Link", |ui| {
+                    ui.checkbox(&mut self.link.show_setup, "Connect over the network…");
+                    ui.checkbox(&mut self.link.show_log, "Inspector");
+                });
                 ui.menu_button("View", |ui| {
                     ui.checkbox(&mut self.show_keypad, "Keypad");
                     ui.checkbox(&mut self.show_debugger, "Debugger");
@@ -431,6 +543,9 @@ impl eframe::App for App {
                         s.measured_speed * 100.0,
                         if s.running { "" } else { "  (paused)" }
                     ));
+                    if let Some(net) = &s.net {
+                        ui.label(format!("|  {}", net.status().text));
+                    }
                 }
                 ui.label(&self.status);
             });
@@ -461,6 +576,15 @@ impl eframe::App for App {
                 }
             });
         });
+
+        if self.session().is_some() {
+            let mut open = self.link.show_setup;
+            egui::Window::new("Link").open(&mut open).resizable(false).show(&ctx, |ui| self.link_setup(ui));
+            self.link.show_setup = open;
+            let mut open = self.link.show_log;
+            egui::Window::new("Link inspector").open(&mut open).default_size([400.0, 300.0]).show(&ctx, |ui| self.link_log(ui));
+            self.link.show_log = open;
+        }
 
         self.apply_keys();
         ctx.request_repaint_after(std::time::Duration::from_millis(16));

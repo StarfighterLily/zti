@@ -11,17 +11,20 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
 use serde_json::{json, Map, Value};
+use zti_core::link::host::Host;
 use zti_core::memory::Page;
 use zti_core::screen::ScreenText;
 use zti_core::vars::{tokens, transfer, vat, SendOptions, VarEntry, VarFile};
 use zti_core::{script, Calc, MemWatch, RestoreScope, StopReason, MASTER_HZ};
 
-use crate::ops;
-use crate::session::{Shared, Slot};
+use crate::net::{Mode, NetLink, Settings};
+use crate::ops::{self, LinkLog};
+use crate::session::{RunEnd, Shared, Slot};
 use crate::testrun;
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -165,6 +168,7 @@ fn tools() -> Vec<Tool> {
             ("path", text("Path of the file."), true),
             ("archive", flag("Archive (true) or keep in RAM (false); default follows the file."), false),
             ("replace", flag("Replace variables that already exist (default true)."), false),
+            ("via_link", flag("Send through the emulated link port with the OS's own link code, as a computer with a link cable would (slower; existing variables are replaced and archive follows the file)."), false),
         ], Server::send_file),
         tool("create_program", Change, "Create a TI-BASIC program from source text. Needs the home screen.", vec![
             ("name", text("Program name, 1-8 characters A-Z, 0-9 or θ."), true),
@@ -188,6 +192,25 @@ fn tools() -> Vec<Tool> {
             ("path", text("Target file, or a directory to use the default file name."), true),
             ("overwrite", flag("Replace an existing file."), false),
         ], Server::export_var),
+        tool("receive_link", Change, "Act as a computer on the link cable and receive what the calculator sends from its LINK menu. Select the items and open TRANSMIT first; keys (default 'enter') are pressed to start.", vec![
+            ("keys", text("Keys that start the transfer, or an empty string if it has begun."), false),
+            ("directory", text("Also write the received variables to .8x* files in this directory."), false),
+            ("overwrite", flag("Replace existing files."), false),
+            ("timeout_ms", int("Emulated time to wait for it to begin (default 5000)."), false),
+        ], Server::receive_link),
+        tool("link_status", Read, "State of the link port lines, traffic counts, and the network link if there is one.", vec![], Server::link_status),
+        tool("link_log", Read, "Recent link traffic: decoded packets, bytes, or changes of the two lines.", vec![
+            ("what", choice(&["packets", "bytes", "lines"], "Default packets."), false),
+            ("count", int("Events (default 50, at most 1000)."), false),
+            ("clear", flag("Forget the recorded events afterwards."), false),
+        ], Server::link_log),
+        tool("link_network", Drive, "Link to another zTI over TCP, as if by cable. Emulated time must pass for traffic to flow: use run, or set_running.", vec![
+            ("action", choice(&["listen", "connect", "disconnect"], "The listening side chooses the mode and delays."), true),
+            ("address", text("host:port. Listening on 127.0.0.1 accepts only this computer."), false),
+            ("mode", choice(&["bytes", "lines"], "bytes (default): fast, standard byte protocol only. lines: lockstep, slow, any protocol."), false),
+            ("latency_ms", json!({ "type": "number", "minimum": 0, "description": "Simulated latency (default 0)." }), false),
+            ("jitter_ms", json!({ "type": "number", "minimum": 0, "description": "Simulated random extra delay (default 0)." }), false),
+        ], Server::link_network),
         tool("list_apps", Read, "List installed flash applications.", vec![], Server::list_apps),
         tool("registers", Read, "Z80 registers, memory map, interrupt state, and the instructions at PC.", vec![], Server::registers),
         tool("disassemble", Read, "Disassemble Z80 code through the current memory map.", vec![
@@ -575,19 +598,29 @@ impl Server {
         let ms = a.int("ms", 1000, MAX_RUN_MS)?;
         let until_idle = a.bool("until_idle", false)?;
         self.with(|s| {
-            let c = &mut s.calc;
-            let start = c.hw.time;
+            let start = s.calc.hw.time;
+            let mut waiting = false;
             let r = if until_idle {
-                script::settle(c, ms).map(drop)
+                script::settle(&mut s.calc, ms).map(drop)
+            } else if s.net.is_some() {
+                waiting = !run_linked(s, ms * (MASTER_HZ / 1000));
+                match s.stop.take() {
+                    Some(r) => Err(script::ScriptError::Stopped(r)),
+                    None => Ok(()),
+                }
             } else {
-                match c.run_ms(ms) {
+                match s.calc.run_ms(ms) {
                     StopReason::Completed => Ok(()),
                     r => Err(script::ScriptError::Stopped(r)),
                 }
             };
+            let c = &s.calc;
             let mut out = observe(c);
             note_stop(&mut out, r)?;
             out["emulated_ms"] = json!((c.hw.time - start) / (MASTER_HZ / 1000));
+            if waiting {
+                out["note"] = json!("the linked calculator is not running, so this one had to wait");
+            }
             Ok(out.into())
         })
     }
@@ -654,9 +687,17 @@ impl Server {
             replace: a.bool("replace", true)?,
             ..Default::default()
         };
+        let via_link = a.bool("via_link", false)?;
+        if via_link && (a.get("archive").is_some() || !opts.replace) {
+            bail!("via_link cannot be combined with archive or replace");
+        }
         self.change(|s| {
             require_home(&s.calc)?;
-            let sent = ops::send_file(&mut s.calc, &data, &opts)?;
+            let sent = if via_link {
+                ops::send_file_by_link(&mut s.calc, &data)?
+            } else {
+                ops::send_file(&mut s.calc, &data, &opts)?
+            };
             if let (true, Some(e)) = (sent.iter().all(|r| r.error.is_some()), &sent[0].error) {
                 bail!("nothing was sent: {}: {e}", sent[0].name);
             }
@@ -706,6 +747,130 @@ impl Server {
         }
         write_file(&path, &VarFile::new(vec![v]).to_bytes(), a.bool("overwrite", false)?)?;
         Ok(json!({ "written": path.display().to_string() }).into())
+    }
+
+    fn receive_link(&mut self, a: &Args) -> Result<Reply> {
+        let keys = match a.opt_str("keys")?.unwrap_or("enter") {
+            "" => Vec::new(),
+            k => ops::parse_keys(k)?,
+        };
+        let timeout = a.int("timeout_ms", 5000, MAX_RUN_MS)?;
+        let dir = a.opt_str("directory")?.map(PathBuf::from);
+        let overwrite = a.bool("overwrite", false)?;
+        let vars = self.change(|s| {
+            let mut host = Host::connect(&mut s.calc)?;
+            for k in keys {
+                script::tap(host.calc(), k)?;
+            }
+            let vars = host.receive(timeout)?;
+            host.close()?;
+            Ok(vars)
+        })?;
+        let list: Vec<Value> = vars
+            .iter()
+            .map(|v| json!({ "name": v.display_name(), "type": v.var_type.to_string(), "size": v.size() }))
+            .collect();
+        let mut written = Vec::new();
+        if let Some(dir) = dir {
+            for v in &vars {
+                let path = dir.join(v.file_name());
+                write_file(&path, &VarFile::new(vec![v.clone()]).to_bytes(), overwrite)?;
+                written.push(path.display().to_string());
+            }
+        }
+        Ok(json!({ "received": list, "written": written }).into())
+    }
+
+    fn link_status(&mut self, _: &Args) -> Result<Reply> {
+        self.with(|s| {
+            if let Some(net) = &mut s.net {
+                net.poll(&mut s.calc);
+            }
+            let link = &s.calc.hw.link;
+            let level = |line: u8| if link.lines() & line != 0 { "high" } else { "low" };
+            Ok(json!({
+                "tip": level(1),
+                "ring": level(2),
+                "pulled_by_calculator": link.pulled(),
+                "pulled_by_remote": link.theirs,
+                "total_line_changes": link.monitor.total_lines,
+                "total_bytes": link.monitor.total_bytes,
+                "network": network_status(s.net.as_ref()),
+            })
+            .into())
+        })
+    }
+
+    fn link_log(&mut self, a: &Args) -> Result<Reply> {
+        let what = match a.opt_str("what")?.unwrap_or("packets") {
+            "packets" => LinkLog::Packets,
+            "bytes" => LinkLog::Bytes,
+            "lines" => LinkLog::Lines,
+            other => bail!("unknown kind of log {other:?}"),
+        };
+        let count = a.int("count", 50, 1000)? as usize;
+        let clear = a.bool("clear", false)?;
+        self.with(|s| {
+            let m = &mut s.calc.hw.link.monitor;
+            let log = ops::link_log(m, what, count);
+            if clear {
+                m.clear();
+            }
+            Ok(Value::String(if log.is_empty() { "(nothing recorded)".into() } else { log.join("\n") }).into())
+        })
+    }
+
+    fn link_network(&mut self, a: &Args) -> Result<Reply> {
+        let action = a.str("action")?;
+        if action == "disconnect" {
+            return self.with(|s| {
+                s.set_net(None);
+                Ok(json!({ "network": null }).into())
+            });
+        }
+        let address = a.str("address")?;
+        let ms = |name: &str| -> Result<f64> {
+            Ok(a.get(name).map(|v| v.as_f64().with_context(|| format!("{name} must be a number"))).transpose()?.unwrap_or(0.0))
+        };
+        let net = match action {
+            "listen" => {
+                let mode = match a.opt_str("mode")?.unwrap_or("bytes") {
+                    "bytes" => Mode::Bytes,
+                    "lines" => Mode::Lines,
+                    other => bail!("unknown mode {other:?}"),
+                };
+                let settings = Settings { mode, latency_ms: ms("latency_ms")?, jitter_ms: ms("jitter_ms")? };
+                self.with(|s| {
+                    // Free the port, in case this replaces a listener on the same address.
+                    s.set_net(None);
+                    Ok(())
+                })?;
+                NetLink::listen(address, settings)?
+            }
+            "connect" => NetLink::connect(address)?,
+            other => bail!("unknown action {other:?}"),
+        };
+        self.with(|s| {
+            s.set_net(Some(net));
+            Ok(())
+        })?;
+        // Give a connection that can be made at once the time to be made.
+        let deadline = Instant::now() + Duration::from_millis(if action == "connect" { 3000 } else { 0 });
+        loop {
+            let (status, reply) = self.with(|s| {
+                let Shared { net, calc, .. } = s;
+                let net = net.as_mut().context("the link was closed")?;
+                net.poll(calc);
+                Ok((net.status(), json!({ "network": network_status(Some(net)) })))
+            })?;
+            if status.connected || Instant::now() >= deadline {
+                return Ok(reply.into());
+            }
+            if status.down {
+                bail!("{}", status.text);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn list_apps(&mut self, _: &Args) -> Result<Reply> {
@@ -933,6 +1098,33 @@ impl Server {
 // ---------------------------------------------------------------------------------------------
 // Helpers
 
+/// Run while connected over the network. False if the other end kept us waiting too long.
+fn run_linked(s: &mut Shared, ticks: u64) -> bool {
+    const PATIENCE: Duration = Duration::from_secs(3);
+    let end = s.calc.hw.time + ticks;
+    let running = s.running;
+    s.stop = None;
+    let mut progress = (s.calc.hw.time, Instant::now());
+    while s.calc.hw.time < end {
+        // Short stretches, because messages have to travel in real time.
+        match s.run_for((end - s.calc.hw.time).min(MASTER_HZ / 500)) {
+            RunEnd::Stopped => break,
+            RunEnd::Stalled => std::thread::sleep(Duration::from_micros(200)),
+            RunEnd::Completed if s.linked() => std::thread::sleep(Duration::from_millis(1)),
+            RunEnd::Completed => {}
+        }
+        if s.calc.hw.time > progress.0 {
+            progress = (s.calc.hw.time, Instant::now());
+        } else if progress.1.elapsed() > PATIENCE {
+            return false;
+        }
+    }
+    if s.stop.is_none() {
+        s.running = running;
+    }
+    true
+}
+
 fn check_args(tool: &Tool, args: &Map<String, Value>) -> Result<()> {
     if let Some(k) = args.keys().find(|k| !tool.params.iter().any(|p| p.0 == k.as_str())) {
         let known: Vec<_> = tool.params.iter().map(|p| p.0).collect();
@@ -942,6 +1134,19 @@ fn check_args(tool: &Tool, args: &Map<String, Value>) -> Result<()> {
         bail!("{} is required", p.0);
     }
     Ok(())
+}
+
+fn network_status(net: Option<&NetLink>) -> Value {
+    let Some(net) = net else { return Value::Null };
+    let st = net.status();
+    json!({
+        "connected": st.connected,
+        "status": st.text,
+        "listening_on": net.local.map(|a| a.to_string()),
+        "latency_ms": st.settings.map(|s| s.latency_ms),
+        "jitter_ms": st.settings.map(|s| s.jitter_ms),
+        "bytes_lost": st.lost,
+    })
 }
 
 /// What a user would see: the screen and whether the calculator is waiting.
@@ -1335,6 +1540,54 @@ mod tests {
         assert!(err(&mut s, "snapshot_save", json!({ "name": "auto" })).contains("another"));
         assert!(err(&mut s, "snapshot_restore", json!({ "name": "zzz" })).contains("no snapshot"));
         assert_eq!(ok(&mut s, "snapshot_list", json!({}))["snapshots"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn link_port() {
+        let Some(mut s) = booted() else { return };
+        let dir = std::env::temp_dir().join(format!("zti-mcp-link-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("LNK.8xp");
+        let p = VarEntry::program(b"LNK", &tokens::tokenize("Disp 1").unwrap());
+        std::fs::write(&file, VarFile::new(vec![p]).to_bytes()).unwrap();
+
+        // To the calculator, and back through its LINK menu.
+        assert_eq!(ok(&mut s, "link_log", json!({})), json!("(nothing recorded)"));
+        assert!(err(&mut s, "send_file", json!({ "path": file, "via_link": true, "archive": true })).contains("combined"));
+        ok(&mut s, "send_file", json!({ "path": file, "via_link": true }));
+        assert_eq!(ok(&mut s, "read_var", json!({ "name": "prgmLNK" }))["value"], "Disp 1");
+        let log = ok(&mut s, "link_log", json!({ "clear": true }));
+        assert!(log.as_str().unwrap().contains("< RTS from computer, 13 bytes (program LNK"), "{log}");
+        assert!(ok(&mut s, "link_status", json!({}))["total_bytes"].as_u64().unwrap() > 40);
+        ok(&mut s, "press_keys", json!({ "keys": "2nd xt 3 enter right" }));
+        let r = ok(&mut s, "receive_link", json!({ "directory": dir, "overwrite": true }));
+        assert_eq!(r["received"][0]["name"], "LNK", "{r}");
+        assert!(VarFile::parse(&std::fs::read(&file).unwrap()).is_ok());
+        ok(&mut s, "press_keys", json!({ "keys": "2nd mode clear" }));
+        assert!(err(&mut s, "receive_link", json!({ "keys": "", "timeout_ms": 200 })).contains("did not answer"));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Two servers over the network.
+        let mut t = booted().unwrap();
+        assert!(err(&mut s, "link_network", json!({ "action": "listen" })).contains("address is required"));
+        let r = ok(&mut s, "link_network", json!({ "action": "listen", "address": "127.0.0.1:0" }));
+        let addr = r["network"]["listening_on"].as_str().unwrap().to_string();
+        ok(&mut t, "link_network", json!({ "action": "connect", "address": addr }));
+        ok(&mut t, "run_command", json!({ "command": "77->T" }));
+        // Each advances on its own thread, as two processes would.
+        let other = std::thread::spawn(move || {
+            ok(&mut t, "run", json!({ "ms": 6000 }));
+            t
+        });
+        ok(&mut s, "run", json!({ "ms": 100 }));
+        ok(&mut s, "press_keys", json!({ "keys": "clear" }));
+        s.with(|s| Ok(script::enter_command(&mut s.calc, &tokens::tokenize("GetCalc(T").unwrap(), true)?)).unwrap();
+        ok(&mut s, "run", json!({ "ms": 5000 }));
+        let t = other.join().unwrap();
+        assert_eq!(ok(&mut s, "read_var", json!({ "name": "T" }))["value"], "77");
+        drop(t);
+        ok(&mut s, "link_network", json!({ "action": "disconnect" }));
+        assert_eq!(ok(&mut s, "link_status", json!({}))["network"], Value::Null);
     }
 
     #[test]

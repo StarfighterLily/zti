@@ -161,7 +161,7 @@ fn name_char(b: u8) -> String {
 
 /// Display a variable name as the calculator shows it.
 pub fn display_name(t: VarType, name: &[u8]) -> String {
-    if t.has_long_name() {
+    if t.has_long_name() || t == VarType::APP {
         return name.iter().map(|&b| name_char(b)).collect();
     }
     if matches!(t, VarType::LIST | VarType::COMPLEX_LIST) && name.first() == Some(&0x5D) {

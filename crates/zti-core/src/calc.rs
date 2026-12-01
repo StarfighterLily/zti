@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::keypad::{Key, Keypad};
 use crate::lcd::Lcd;
+use crate::link::{AssistConfig, LinkPort};
 use crate::memory::{Memory, Page};
 use crate::model::Model;
 use crate::z80::{Bus, Z80};
@@ -53,22 +54,6 @@ impl CrystalTimer {
             _ => return None,
         };
         (hz > 0).then(|| MASTER_HZ / hz)
-    }
-}
-
-/// Link port line state.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct LinkPort {
-    /// Lines we pull low (bit 0 = tip, bit 1 = ring).
-    pub ours: u8,
-    /// Lines the remote end pulls low.
-    pub theirs: u8,
-}
-
-impl LinkPort {
-    /// Actual line levels (1 = high).
-    pub fn lines(&self) -> u8 {
-        !(self.ours | self.theirs) & 3
     }
 }
 
@@ -169,7 +154,7 @@ impl Hardware {
         self.mem.reset();
         self.lcd.reset();
         self.keypad.mask = 0xFF;
-        self.link = LinkPort { ours: 0, theirs: self.link.theirs };
+        self.link.reset();
         self.int_mask = 0;
         self.int_status = 0;
         self.timer_speed = 0;
@@ -208,12 +193,39 @@ impl Hardware {
 
     /// Interrupt sources currently able to assert the IRQ line.
     fn pending(&self) -> u8 {
-        self.int_status
+        let mut s = self.int_status;
+        if s & 0xE0 != 0 {
+            for (i, c) in self.crystal.iter().enumerate() {
+                if c.ctrl & 0x02 == 0 {
+                    s &= !(INT_CRYSTAL1 << i);
+                }
+            }
+        }
+        s | self.link.assist_interrupts(self.assist_config())
+    }
+
+    /// Link assist settings. They live in the port registers, so that savestates keep them.
+    fn assist_config(&self) -> AssistConfig {
+        if self.model.is_se_class() {
+            let v = self.regs[0x08];
+            AssistConfig { enabled: v & 0x80 == 0, int_enable: v & 7 }
+        } else {
+            // The TI-83+ can only receive, and has no assist interrupts.
+            AssistConfig { enabled: self.regs[0] & 4 != 0, int_enable: 0 }
+        }
+    }
+
+    /// Let the link port react to what has changed.
+    fn update_link(&mut self) {
+        self.link.update(self.time, self.assist_config());
+        if std::mem::take(&mut self.link.activity) && self.int_mask & 0x10 != 0 {
+            self.int_status |= INT_LINK;
+        }
     }
 
     /// The earliest master time at which a scheduled event happens.
     pub fn next_event(&self) -> u64 {
-        let mut t = self.next_timer1.min(self.next_timer2);
+        let mut t = self.next_timer1.min(self.next_timer2).min(self.link.next_event());
         for c in &self.crystal {
             if c.running {
                 t = t.min(c.next);
@@ -225,6 +237,9 @@ impl Hardware {
     /// Advance the clock by `ticks` master ticks, firing any timer events.
     pub fn advance(&mut self, ticks: u64) {
         self.time += ticks;
+        if self.time >= self.link.next_event() {
+            self.update_link();
+        }
         if self.time >= self.next_timer1 {
             let p = self.timer_period();
             while self.next_timer1 <= self.time {
@@ -253,10 +268,11 @@ impl Hardware {
                     c.count = c.count.wrapping_sub(1);
                     c.next += c.period;
                     if c.count == 0 {
-                        c.ctrl |= 0x04; // overflow flag
-                        if c.ctrl & 0x02 != 0 {
-                            self.int_status |= INT_CRYSTAL1 << i;
+                        // Port 04 reports expiry whether or not it interrupts (see `pending`).
+                        if self.int_status & (INT_CRYSTAL1 << i) != 0 {
+                            c.ctrl |= 0x04; // expired again before being acknowledged
                         }
+                        self.int_status |= INT_CRYSTAL1 << i;
                         if c.ctrl & 0x01 != 0 {
                             c.count = c.reload;
                         } else {
@@ -287,12 +303,20 @@ impl Hardware {
     pub fn peek_port(&self, port: u8) -> u8 {
         let p = self.decode_port(port);
         match p {
-            0x00 => self.link.lines() | (self.link.ours << 4),
+            0x00 if self.model.is_se_class() => self.link.lines() | (self.link.ours << 4),
+            0x00 => {
+                self.link.lines()
+                    | (self.regs[0] & 4)
+                    | (self.link.assist_has_byte() as u8) << 3
+                    | (self.link.ours << 4)
+                    | (self.link.assist_receiving() as u8) << 6
+            }
             0x01 => self.keypad.read(),
             0x02 => self.status_port(),
             0x03 => self.int_mask,
             0x04 => (self.int_status & !0x08) | if self.keypad.on { 0 } else { 0x08 },
-            0x05 => self.mem.bank_c,
+            0x05 if self.model.is_se_class() => self.mem.bank_c,
+            0x05 => self.link.assist_byte(),
             0x06 => self.mem.bank_a,
             0x07 => self.mem.bank_b,
             0x10 | 0x12 => self.lcd.status(),
@@ -303,13 +327,10 @@ impl Hardware {
                 Model::Ti84p => 0x44,
                 Model::Ti84pSe => 0x55,
             },
-            // SE-class link assist. Port 09 is a read-only status register: bit 0 link
-            // activity interrupt, 3 receiving, 4 byte received (in port 0A), 5 ready to
-            // send (port 0D), 6 error, 7 sending. With no assisted transfer in progress it
-            // reads "ready to send" only. (The OS's idle loop at 0284h refuses to HALT while
-            // any of bits 0/3/4/6/7 is set, so it must not read back latched writes.)
-            0x09 if self.model.is_se_class() => 0x20,
-            0x0A if self.model.is_se_class() => 0x00,
+            // SE-class link assist. Port 09: bits 0-2 interrupt causes, 3 receiving, 4 byte
+            // received (in port 0A), 5 ready to send (port 0D), 6 error, 7 sending.
+            0x09 if self.model.is_se_class() => self.link.assist_status(self.assist_config()),
+            0x0A if self.model.is_se_class() => self.link.assist_byte(),
             0x20 => self.cpu_speed,
             0x30 | 0x33 | 0x36 => self.crystal[(p as usize - 0x30) / 3].freq,
             0x31 | 0x34 | 0x37 => self.crystal[(p as usize - 0x31) / 3].ctrl,
@@ -351,7 +372,25 @@ impl Hardware {
     fn port_write(&mut self, port: u8, v: u8) {
         let p = self.decode_port(port);
         match p {
-            0x00 => self.link.ours = v & 3,
+            0x00 => {
+                self.link.ours = v & 3;
+                if !self.model.is_se_class() && (v ^ self.regs[0]) & 4 != 0 {
+                    self.regs[0] = v & 4;
+                    self.link.assist_enable(v & 4 != 0, self.time);
+                }
+                self.update_link();
+            }
+            0x08 if self.model.is_se_class() => {
+                self.regs[0x08] = v;
+                self.link.assist_enable(v & 0x80 == 0, self.time);
+                self.update_link();
+            }
+            0x0D if self.model.is_se_class() => {
+                if self.regs[0x08] & 0x80 == 0 {
+                    self.link.assist_send(v, self.time);
+                    self.update_link();
+                }
+            }
             0x01 => self.keypad.write(v),
             0x03 => {
                 self.int_mask = v;
@@ -388,9 +427,7 @@ impl Hardware {
             0x31 | 0x34 | 0x37 if self.model.is_se_class() => {
                 let c = &mut self.crystal[(p as usize - 0x31) / 3];
                 c.ctrl = v & 0x03;
-                if v & 0x02 == 0 {
-                    self.int_status &= !(INT_CRYSTAL1 << ((p as usize - 0x31) / 3));
-                }
+                self.int_status &= !(INT_CRYSTAL1 << ((p as usize - 0x31) / 3));
             }
             0x32 | 0x35 | 0x38 if self.model.is_se_class() => {
                 let i = (p as usize - 0x32) / 3;
@@ -457,6 +494,12 @@ impl Bus for Hardware {
             0x11 | 0x13 => self.lcd.read_data(),
             _ => self.peek_port(port),
         };
+        match p {
+            0x05 if !self.model.is_se_class() => drop(self.link.assist_take()),
+            0x09 if self.model.is_se_class() => self.link.assist_clear_error(),
+            0x0A if self.model.is_se_class() => drop(self.link.assist_take()),
+            _ => {}
+        }
         if self.io_watch.contains(&p) {
             self.io_hits.push(IoAccess { port: p, value: v, write: false, pc: self.last_pc });
         }
@@ -581,6 +624,9 @@ impl Calc {
     ///
     /// With a limited scope the variable table (in RAM) and the archive (in flash) can end up
     /// disagreeing if archived variables changed since the snapshot.
+    ///
+    /// Unless only flash is restored, the link cable is unplugged: whatever is at the other
+    /// end did not go back in time.
     pub fn restore(&mut self, snapshot: &Calc, scope: RestoreScope) -> Result<(), RestoreError> {
         if snapshot.model() != self.model() {
             return Err(RestoreError { have: self.model(), snapshot: snapshot.model() });
@@ -590,6 +636,7 @@ impl Calc {
             return Ok(());
         }
         let mut new = snapshot.clone();
+        new.hw.link.unplug();
         new.breakpoints = std::mem::take(&mut self.breakpoints);
         new.hw.io_watch = std::mem::take(&mut self.hw.io_watch);
         new.hw.mem_watch = std::mem::take(&mut self.hw.mem_watch);
@@ -598,6 +645,18 @@ impl Calc {
         }
         *self = new;
         Ok(())
+    }
+
+    /// Apply link events that are already due.
+    ///
+    /// A run overshoots its deadline by up to one instruction, so a line change scheduled
+    /// afterwards may lie in the past. Had it been known, it would have taken effect before the
+    /// next instruction; this makes sure that it does, so that results do not depend on how
+    /// running was divided up.
+    pub fn sync_link(&mut self) {
+        if self.hw.time >= self.hw.link.next_event() {
+            self.hw.update_link();
+        }
     }
 
     /// Check that a deserialised machine is internally consistent (buffer sizes match the model).

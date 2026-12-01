@@ -166,6 +166,7 @@ pub fn run_all(calc: &Calc, specs: &[Spec], dir: &Path) -> Vec<Report> {
 /// Run one test on a copy of `calc`; also returns that copy as the test left it.
 pub fn run(calc: &Calc, spec: &Spec, dir: &Path) -> (Report, Calc) {
     let mut c = calc.clone();
+    c.hw.link.unplug();
     c.breakpoints.clear();
     c.hw.io_watch.clear();
     c.hw.mem_watch.clear();

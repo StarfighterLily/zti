@@ -7,6 +7,7 @@
 pub mod calc;
 pub mod keypad;
 pub mod lcd;
+pub mod link;
 pub mod memory;
 pub mod model;
 pub mod screen;
